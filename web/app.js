@@ -204,7 +204,8 @@ async function drawAdvice(panel, now) {
   const other = view.calls.filter(c => !known.includes(c));
   const rows = r.moves.slice().sort((a, b) => b.p - a.p || a.cost - b.cost).map(m => {
     const name = m.move === 'card' ? `${cardPicture(m.cards[0])} ${m.cards.length > 1 ? `${numberOf(m.cards[0])} (any)` : say(m.cards[0]).replace('de ', '')}` : callName(m.move);
-    const cost = m.cost < 0.0005 ? '' : `costs ${(m.cost * 100).toFixed(1)}%`;
+    // Below this, differences are within the solver's error.
+    const cost = m.cost >= 0.003 ? `costs ${(m.cost * 100).toFixed(1)}%` : m.p < 0.005 ? 'about equal' : '';
     return `<button type="button" class="move ${m.p < 0.005 ? 'never' : ''}" ${m.move === 'card' ? `data-card="${m.cards[0]}"` : `data-call="${m.move}"`}>
       <span class="name">${name}</span><span class="bar"><i style="width:${m.p * 100}%"></i></span>
       <span class="pct">${percent(m.p)}</span><span class="cost">${cost}</span></button>`;

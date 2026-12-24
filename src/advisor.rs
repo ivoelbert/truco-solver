@@ -206,7 +206,7 @@ struct Late {
     end: Endgame,
 }
 
-const MIDDLE: u32 = 150;
+const MIDDLE: u32 = 200;
 const MIDDLE_OPEN: u32 = 60;
 const LATE: u32 = 300;
 

@@ -1100,7 +1100,7 @@ impl<'a> Solver<'a> {
     /// strategy.
     pub fn action_values(&mut self, p: &Public, h: &Holding) -> Option<Vec<f32>> {
         if self.noted.is_none() {
-            self.gap();
+            self.measure(30);
         }
         let &id = self.node_ids.get(p)?;
         let n = &self.nodes[id as usize];
@@ -1250,13 +1250,28 @@ impl<'a> Solver<'a> {
     /// as given: `(average gain, value, gain if only deviating before the envido is
     /// settled)`.
     pub fn gap(&mut self) -> (f64, f64, f64) {
+        self.measure(3)
+    }
+
+    /// Like `gap`, with endgame values averaged over this many iterations.
+    fn measure(&mut self, rounds: u32) -> (f64, f64, f64) {
         std::mem::swap(&mut self.regret, &mut self.average);
         self.down(true);
         let refresh = std::mem::replace(&mut self.settings.refresh, 1e-6);
-        for _ in 0..3 {
+        let mut sums: Vec<[f32; 2 * PAIRS]> = vec![[0.0; 2 * PAIRS]; self.leaves.len()];
+        for _ in 0..rounds {
             self.leaves.iter_mut().for_each(|l| l.pending = 0.0);
             self.refresh_leaves(false);
+            for (sum, l) in sums.iter_mut().zip(&self.leaves) {
+                sum.iter_mut().zip(l.value.iter().flatten()).for_each(|(s, v)| *s += v / rounds as f32);
+            }
         }
+        for (sum, l) in sums.iter().zip(&mut self.leaves) {
+            for (v, s) in l.value.iter_mut().zip(sum.chunks(PAIRS)) {
+                v.iter_mut().zip(s).for_each(|(v, s)| *v = *s);
+            }
+        }
+        drop(sums);
         self.leaves.iter_mut().for_each(|l| l.reach = Default::default());
         self.settings.refresh = refresh;
         self.noted = Some(HashMap::new());
