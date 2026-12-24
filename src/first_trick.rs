@@ -126,6 +126,18 @@ impl Shared {
         Hands { led: s, lo: at(h.lo), hi: at(h.hi) }
     }
 
+    /// Which of `theirs` player `me` can meet when holding this envido score.
+    fn met(&self, me: usize, score: u8, theirs: Hands, rel: Relation) -> Range<usize> {
+        let part = match (rel, me) {
+            (Relation::Any, _) => theirs,
+            (Relation::PieAtMost, 0) => self.scored(theirs, 0, score + 1),
+            (Relation::PieAbove, 0) => self.scored(theirs, score + 1, 99),
+            (Relation::PieAtMost, _) => self.scored(theirs, score, 99),
+            (Relation::PieAbove, _) => self.scored(theirs, 0, score),
+        };
+        (part.lo - theirs.lo) as usize..(part.hi - theirs.lo) as usize
+    }
+
     /// Probability of meeting `other`'s reach, for each hand of player `me`.
     fn mass(&self, me: usize, mine: Hands, theirs: Hands, rel: Relation, other: &[f32], out: &mut [f32]) {
         let width = self.list(theirs.led).len();
@@ -134,19 +146,32 @@ impl Shared {
         for (&(k, ..), o) in self.slice(mine).iter().zip(out) {
             let score = self.classes.envido[k as usize];
             if last.0 != score {
-                let part = match (rel, me) {
-                    (Relation::Any, _) => theirs,
-                    (Relation::PieAtMost, 0) => self.scored(theirs, 0, score + 1),
-                    (Relation::PieAbove, 0) => self.scored(theirs, score + 1, 99),
-                    (Relation::PieAtMost, _) => self.scored(theirs, score, 99),
-                    (Relation::PieAbove, _) => self.scored(theirs, 0, score),
-                };
-                last = (score, (part.lo - theirs.lo) as usize..(part.hi - theirs.lo) as usize);
+                last = (score, self.met(me, score, theirs, rel));
             }
             let r = last.1.clone();
             let row = &joint[k as usize * width + theirs.lo as usize..][r.clone()];
             *o = dot(row, &other[r]);
         }
+    }
+
+    /// The part of `other`'s reach that the envido allows, for each hand of player `me`.
+    /// Leaves out the effect of cards on each other, so it is much faster than `mass`.
+    fn share(&self, me: usize, mine: Hands, theirs: Hands, rel: Relation, other: &[f32], out: &mut Vec<f32>) {
+        out.clear();
+        if rel == Relation::Any {
+            out.resize(mine.len(), 1.0);
+            return;
+        }
+        let total: f32 = other.iter().sum();
+        let mut last = (255, 0.0);
+        out.extend(self.slice(mine).iter().map(|&(k, ..)| {
+            let score = self.classes.envido[k as usize];
+            if last.0 != score {
+                let sum: f32 = other[self.met(me, score, theirs, rel)].iter().sum();
+                last = (score, if total > 0.0 { sum / total } else { 0.0 });
+            }
+            last.1
+        }));
     }
 
     pub fn graph(&self, shape: Shape) -> Rc<Graph> {
@@ -158,8 +183,8 @@ impl Shared {
         g
     }
 
-    /// Per class, exact chance of meeting these opponents over the strength-only
-    /// estimate that endgames use. Corrects for suits, notably after an envido.
+    /// Per class, exact chance of meeting these opponents over the estimate from strengths
+    /// and envido scores that endgames use. Corrects for suits.
     fn adjustment(&self, hands: [Hands; 2], rel: Relation) -> Adjustment {
         let key = (hands[0], hands[1], rel);
         if let Some(a) = self.adjust.borrow().get(&key) {
@@ -182,7 +207,9 @@ impl Shared {
             let mut exact = vec![0.0; mine.len()];
             self.mass(me, mine, theirs, rel, &prior, &mut exact);
             let mut estimates: HashMap<[u8; 3], f32> = HashMap::new();
-            let pick = self.slice(mine).iter().zip(exact).map(|(&(k, ..), e)| {
+            let mut share = vec![];
+            self.share(me, mine, theirs, rel, &prior, &mut share);
+            let pick = self.slice(mine).iter().zip(exact).zip(share).map(|((&(k, ..), e), share)| {
                 let cards = c.cards[k as usize];
                 let guess = *estimates.entry(cards).or_insert_with(|| {
                     by_cards
@@ -193,8 +220,8 @@ impl Shared {
                         })
                         .sum()
                 });
-                if guess > 0.0 {
-                    e / guess
+                if guess * share > 0.0 {
+                    e / (guess * share)
                 } else {
                     0.0
                 }
@@ -279,6 +306,8 @@ struct Leaf {
     reach: [Vec<f32>; 2],
     /// Total reach right now.
     now: [f32; 2],
+    /// Chance that two hands that get here do not contradict what the envido told.
+    possible: f32,
     /// Value per pair, given that the opponent gets here. Empty until the first visit.
     value: [Vec<f32>; 2],
     /// Similar endgames learn together, though each is valued on its own ranges.
@@ -678,6 +707,7 @@ impl<'a> Solver<'a> {
             pay,
             leader,
             seen: left(m, q),
+            possible: 1.0,
             reach: Default::default(),
             now: [0.0; 2],
             value: Default::default(),
@@ -780,6 +810,7 @@ impl<'a> Solver<'a> {
             }
         }
         let mut sigma = vec![];
+        let mut share = vec![];
         let mut sent = vec![];
         let curiosity = self.settings.curiosity * 0.5 / self.gates.len() as f32;
         let mut above = self.nodes.len();
@@ -849,22 +880,35 @@ impl<'a> Solver<'a> {
                                     // The pie has just answered the mano's card.
                                     let l = &mut self.leaves[l as usize];
                                     let hands = [n.hands[0], part];
-                                    for (p, reach) in [(0, own[0]), (1, &sent[..])] {
+                                    for (p, reach, other) in [(0, own[0], &sent[..]), (1, &sent[..], own[0])]
+                                    {
                                         let seen = l.public.played[0][1 - p];
-                                        let into = &mut l.reach[p];
+                                        let free = |c: [u8; 2]| left(seen, c[0]) * left(seen, c[1]);
+                                        let pairs = &self.shared.classes.pairs;
+                                        let list = self.shared.slice(hands[p]);
+                                        self.shared.share(
+                                            p,
+                                            hands[p],
+                                            hands[1 - p],
+                                            n.rel,
+                                            other,
+                                            &mut share,
+                                        );
                                         let mut now = [0.0; PAIRS];
-                                        for (&(_, _, pair), r) in
-                                            self.shared.slice(hands[p]).iter().zip(reach)
-                                        {
-                                            now[pair as usize] += r;
+                                        let mut all = 0.0;
+                                        for ((&(_, _, pair), r), s) in list.iter().zip(reach).zip(&share) {
+                                            now[pair as usize] += r * s;
+                                            all += r * free(pairs[pair as usize]);
                                         }
-                                        for (x, c) in now.iter_mut().zip(&self.shared.classes.pairs) {
-                                            *x *= left(seen, c[0]) * left(seen, c[1]);
+                                        for (x, c) in now.iter_mut().zip(pairs) {
+                                            *x *= free(*c);
                                         }
-                                        l.now[p] = now.iter().sum();
-                                        if l.now[p] > 0.0 {
-                                            into.resize(PAIRS, 0.0);
-                                            add(into, &now);
+                                        let sum: f32 = now.iter().sum();
+                                        l.now[p] = all;
+                                        l.possible = if all > 0.0 { sum / all } else { 0.0 };
+                                        if sum > 0.0 {
+                                            l.reach[p].resize(PAIRS, 0.0);
+                                            add(&mut l.reach[p], &now);
                                         }
                                     }
                                 }
@@ -928,7 +972,7 @@ impl<'a> Solver<'a> {
         let curiosity = curiosity * 7.0 / self.leaves.len() as f32;
         for id in self.open_leaves() {
             let l = &mut self.leaves[id as usize];
-            let [a, b] = l.now;
+            let [a, b] = [l.now[0] * l.possible, l.now[1]];
             l.weight += (a * b - l.weight) * (1.0 / (self.iterations as f32 + 1.0)).max(0.1);
             l.pending += a * b + curiosity * (a + b);
             let total = [0, 1].map(|p| l.reach[p].iter().sum::<f32>());
@@ -957,8 +1001,7 @@ impl<'a> Solver<'a> {
                 let reach = [&unit[0][..], &unit[1][..]];
                 let v = endgame::step(&l.graph, &l.pay, reach, regret, &mut [], mode, &mut self.work);
                 for (i, p) in order.into_iter().enumerate() {
-                    l.value[p].resize(PAIRS, 0.0);
-                    l.value[p].copy_from_slice(&v[i]);
+                    l.value[p] = v[i].to_vec();
                 }
                 *visits += 1;
                 l.visits += 1;
@@ -1369,6 +1412,10 @@ impl<'a> Solver<'a> {
                     }
                     Edge::Cards(next) => {
                         let fix = (me == 1).then(|| sh.adjustment(n.hands, n.rel));
+                        let mut shares = [vec![], vec![]];
+                        if me == 1 {
+                            sh.share(1, n.hands[1], n.hands[0], n.rel, r[0], &mut shares[1]);
+                        }
                         for (s, next) in next.iter().enumerate() {
                             let part = sh.holding(n.hands[me], s as u8);
                             let list = sh.slice(part);
@@ -1402,12 +1449,19 @@ impl<'a> Solver<'a> {
                                     let vm = v(1);
                                     for &(class, slot, pair) in list {
                                         let i = (class - n.hands[1].lo) as usize;
-                                        mine[slot as usize * len + i] = vm[pair as usize] * fix[1][i];
+                                        mine[slot as usize * len + i] =
+                                            vm[pair as usize] * fix[1][i] * shares[1][i];
                                     }
                                     let vt = v(0);
-                                    let mano = sh.slice(n.hands[0]).iter().zip(&fix[0]);
-                                    for (t, (&(_, _, pair), f)) in theirs.iter_mut().zip(mano) {
-                                        *t += vt[pair as usize] * f;
+                                    sent.clear();
+                                    sent.extend(list.iter().map(|&(class, slot, _)| {
+                                        let i = (class - n.hands[1].lo) as usize;
+                                        r[1][i] * sigma[slot as usize * len + i]
+                                    }));
+                                    sh.share(0, n.hands[0], part, n.rel, &sent, &mut shares[0]);
+                                    let mano = sh.slice(n.hands[0]).iter().zip(&fix[0]).zip(&shares[0]);
+                                    for (t, ((&(_, _, pair), f), s)) in theirs.iter_mut().zip(mano) {
+                                        *t += vt[pair as usize] * f * s;
                                     }
                                 }
                                 Next::End(_) => unreachable!(),
