@@ -12,8 +12,10 @@ use crate::endgame::{self, dot, left, Graph, Mode, Payoff, Shape, Spot, Work, F,
 use crate::public::{Act, Acts, Envido, Equity, Public, NO_SCORE};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 /// First score of each group of declared envido scores. Large pots are rare, so they
@@ -273,11 +275,11 @@ struct Leaf {
     leader: usize,
     /// Chance of both first cards being available, relative to independence.
     seen: f32,
-    /// Reach per pair since the last refresh.
+    /// Reach per pair since the last refresh, or empty if there was none.
     reach: [Vec<f32>; 2],
     /// Total reach right now.
     now: [f32; 2],
-    /// Value per pair, given that the opponent gets here.
+    /// Value per pair, given that the opponent gets here. Empty until the first visit.
     value: [Vec<f32>; 2],
     /// Similar endgames learn together, though each is valued on its own ranges.
     memory: u32,
@@ -352,7 +354,7 @@ impl Default for Settings {
             curiosity: 0.1,
             merge: true,
             own_above: 1e-5,
-            own_megabytes: 900,
+            own_megabytes: 400,
             slip: 0.002,
             exact: false,
         }
@@ -676,9 +678,9 @@ impl<'a> Solver<'a> {
             pay,
             leader,
             seen: left(m, q),
-            reach: [vec![0.0; PAIRS], vec![0.0; PAIRS]],
+            reach: Default::default(),
             now: [0.0; 2],
-            value: [vec![0.0; PAIRS], vec![0.0; PAIRS]],
+            value: Default::default(),
             memory: self.memory.id(p, shape),
             own: None,
             weight: 0.0,
@@ -774,7 +776,7 @@ impl<'a> Solver<'a> {
         }
         if all {
             for l in &mut self.leaves {
-                l.reach.iter_mut().for_each(|r| r.fill(0.0));
+                l.reach = Default::default();
             }
         }
         let mut sigma = vec![];
@@ -860,7 +862,10 @@ impl<'a> Solver<'a> {
                                             *x *= left(seen, c[0]) * left(seen, c[1]);
                                         }
                                         l.now[p] = now.iter().sum();
-                                        add(into, &now);
+                                        if l.now[p] > 0.0 {
+                                            into.resize(PAIRS, 0.0);
+                                            add(into, &now);
+                                        }
                                     }
                                 }
                                 _ => unreachable!(),
@@ -952,6 +957,7 @@ impl<'a> Solver<'a> {
                 let reach = [&unit[0][..], &unit[1][..]];
                 let v = endgame::step(&l.graph, &l.pay, reach, regret, &mut [], mode, &mut self.work);
                 for (i, p) in order.into_iter().enumerate() {
+                    l.value[p].resize(PAIRS, 0.0);
                     l.value[p].copy_from_slice(&v[i]);
                 }
                 *visits += 1;
@@ -959,7 +965,7 @@ impl<'a> Solver<'a> {
                 self.refreshes += 1;
             }
             if clear {
-                l.reach.iter_mut().for_each(|r| r.fill(0.0));
+                l.reach = Default::default();
             }
         }
     }
@@ -975,14 +981,32 @@ impl<'a> Solver<'a> {
         planned: u32,
         trust: f32,
     ) -> Self {
+        // Both solvers are in memory for a moment, so free whatever is not carried over.
+        old.leaves.iter_mut().for_each(|l| l.reach = Default::default());
+        (old.reach, old.value, old.noted) = (vec![], vec![], None);
+        let learned = Spill::new([
+            std::mem::take(&mut old.regret),
+            std::mem::take(&mut old.total),
+            std::mem::take(&mut old.average),
+        ]);
         let memory = std::mem::take(&mut old.memory);
         let mut s = Solver::new(old.shared, equity, score, settings, memory);
+        s.forget_unused();
         let weight = (0..planned).map(average_weight).sum::<f32>() * trust;
-        s.adopt(old, weight);
+        s.adopt(old, learned.expect("room for a temporary file"), weight);
         s
     }
 
-    fn adopt(&mut self, mut old: Solver, weight: f32) {
+    /// Empties shared tables that no endgame of this score uses.
+    fn forget_unused(&mut self) {
+        let mut used = vec![false; self.memory.tables.len()];
+        self.leaves.iter().for_each(|l| used[l.memory as usize] = true);
+        for (t, _) in self.memory.tables.iter_mut().zip(used).filter(|(_, used)| !used) {
+            *t = (vec![], 0);
+        }
+    }
+
+    fn adopt(&mut self, mut old: Solver, mut learned: Spill, weight: f32) {
         let scale = weight / old.average_total;
         self.average_total = weight;
         let key = |p: &Public| Public { score: [0; 2], pot: 0, ..*p };
@@ -992,10 +1016,11 @@ impl<'a> Solver<'a> {
             let (n, o) = (&self.nodes[id as usize], &old.nodes[o as usize]);
             if n.acts[..] == o.acts[..] && n.hands == o.hands {
                 let size = n.acts.len() * n.hands[n.actor as usize].len();
-                self.regret[n.offset..][..size].copy_from_slice(&old.regret[o.offset..][..size]);
-                self.total[n.offset..][..size].copy_from_slice(&old.total[o.offset..][..size]);
-                let from = &old.average[o.offset..][..size];
-                self.average[n.offset..][..size].iter_mut().zip(from).for_each(|(a, b)| *a = b * scale);
+                for (i, to) in [&mut self.regret, &mut self.total, &mut self.average].into_iter().enumerate()
+                {
+                    learned.read(i, o.offset, &mut to[n.offset..][..size]);
+                }
+                self.average[n.offset..][..size].iter_mut().for_each(|a| *a *= scale);
             }
         }
         let before: HashMap<Public, u32> = old.leaf_ids.iter().map(|(p, &id)| (key(p), id)).collect();
@@ -1189,7 +1214,7 @@ impl<'a> Solver<'a> {
             self.leaves.iter_mut().for_each(|l| l.pending = 0.0);
             self.refresh_leaves(false);
         }
-        self.leaves.iter_mut().for_each(|l| l.reach.iter_mut().for_each(|r| r.fill(0.0)));
+        self.leaves.iter_mut().for_each(|l| l.reach = Default::default());
         self.settings.refresh = refresh;
         self.noted = Some(HashMap::new());
         let own = self.up(Pass::Follow);
@@ -1210,6 +1235,7 @@ impl<'a> Solver<'a> {
         self.down(true);
         std::mem::swap(&mut self.regret, &mut self.average);
         for l in &mut self.leaves {
+            l.reach.iter_mut().for_each(|r| r.resize(PAIRS, 0.0));
             let sums = [0, 1].map(|p| l.reach[p].iter().sum::<f32>());
             let order = [l.leader, 1 - l.leader];
             // A trace of every hand, so that nothing is left undefined.
@@ -1221,7 +1247,7 @@ impl<'a> Solver<'a> {
             e.run(iterations);
             let v = e.pass(endgame::Mode::Average);
             for (i, p) in order.into_iter().enumerate() {
-                l.value[p].copy_from_slice(&v[i]);
+                l.value[p] = v[i].to_vec();
             }
             l.average = e.average;
         }
@@ -1232,7 +1258,7 @@ impl<'a> Solver<'a> {
     pub fn polished_gap(&mut self) -> (f64, f64) {
         std::mem::swap(&mut self.regret, &mut self.average);
         self.down(true);
-        self.leaves.iter_mut().for_each(|l| l.reach.iter_mut().for_each(|r| r.fill(0.0)));
+        self.leaves.iter_mut().for_each(|l| l.reach = Default::default());
         let own = self.up(Pass::Follow);
         let best = [0, 1].map(|p| self.up(Pass::Best(p))[p]);
         std::mem::swap(&mut self.regret, &mut self.average);
@@ -1364,6 +1390,9 @@ impl<'a> Solver<'a> {
                                         let seen = l.public.played[0][1 - p];
                                         let scale = l.seen * l.now[1 - p];
                                         let mut out = [0.0f32; PAIRS];
+                                        if l.value[p].is_empty() {
+                                            return out;
+                                        }
                                         for (i, c) in sh.classes.pairs.iter().enumerate() {
                                             out[i] =
                                                 scale * l.value[p][i] * left(seen, c[0]) * left(seen, c[1]);
@@ -1482,6 +1511,43 @@ impl<'a> Solver<'a> {
                 l.graph.strategy(from, &spot(p), index(&self.shared.classes, p, h), out);
             }
             _ => even(p, h, out),
+        }
+    }
+}
+
+/// Large arrays set aside on disk while two solvers would otherwise share memory.
+struct Spill {
+    file: std::fs::File,
+    starts: [u64; 3],
+    buffer: Vec<u8>,
+}
+
+impl Spill {
+    fn new(arrays: [Vec<f32>; 3]) -> std::io::Result<Spill> {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let name = format!("truco-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
+        let path = std::env::temp_dir().join(name);
+        let file = std::fs::File::options().read(true).write(true).create_new(true).open(&path)?;
+        // Gone as soon as it is closed.
+        std::fs::remove_file(path)?;
+        let mut out = std::io::BufWriter::with_capacity(1 << 20, file);
+        let (mut starts, mut at) = ([0; 3], 0);
+        for (start, a) in starts.iter_mut().zip(arrays) {
+            *start = at;
+            at += 4 * a.len() as u64;
+            for x in a {
+                out.write_all(&x.to_le_bytes())?;
+            }
+        }
+        Ok(Spill { file: out.into_inner()?, starts, buffer: vec![] })
+    }
+
+    fn read(&mut self, array: usize, offset: usize, to: &mut [f32]) {
+        self.buffer.resize(4 * to.len(), 0);
+        let at = self.starts[array] + 4 * offset as u64;
+        self.file.seek(SeekFrom::Start(at)).and_then(|_| self.file.read_exact(&mut self.buffer)).unwrap();
+        for (x, b) in to.iter_mut().zip(self.buffer.chunks_exact(4)) {
+            *x = f32::from_le_bytes(b.try_into().unwrap());
         }
     }
 }
