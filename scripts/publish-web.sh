@@ -9,7 +9,16 @@ source=$(git rev-parse --short HEAD)
 cd dist
 rm -rf .git
 git init -q -b gh-pages
+save() { git -c user.name="$name" -c user.email="$email" commit -qm "$1"; }
+# GitHub refuses very large uploads, so send the data in parts to a side branch first.
+ls data | split -l 50 - .git/part-
+for part in .git/part-*; do
+  sed 's|^|data/|' "$part" | git add --pathspec-from-file=-
+  save "Data"
+  git push -q -f "$url" HEAD:gh-pages-upload
+done
 git add -A
-git -c user.name="$name" -c user.email="$email" commit -qm "Page built from $source"
-git push -q -f "$url" gh-pages
+save "Page built from $source"
+git push -q -f "$url" HEAD:gh-pages
+git push -q "$url" --delete gh-pages-upload
 rm -rf .git
