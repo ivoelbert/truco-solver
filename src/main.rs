@@ -10,8 +10,11 @@ const USAGE: &str = "usage:
       Envido on its own, full deck. Prints the opening strategy.
   truco-solver mini [--deck \"1e 3b ...\"] [--score M-P] [--iters N] [--no-envido] [--no-truco]
       Full rules over a small deck, at 29-29 unless told otherwise.
-  truco-solver sweep DIR [--seconds S] [--minutes M]
+  truco-solver sweep DIR [--seconds S] [--minutes M] [--only SCORES]
       Solves the full deck at every score, about S seconds each, into DIR. Resumes if stopped.
+      With --only \"20-18 20-15\", just those, so that several machines can share the work.
+  truco-solver equity DIR
+      Works out every score's chance of winning the match from the solved ones in DIR.
   truco-solver ask DIR SCORE mano|pie \"HAND\" [EVENT ...]
       What to do, e.g. ask data 12-20 pie \"7e 6e 1b\" 3c envido no truco
       Events, in order: cards, envido, real, falta, truco, quiero, no; after an accepted
@@ -40,6 +43,10 @@ fn run(args: &[String]) -> Res<()> {
     }
     if command == "sweep" {
         return sweep(rest);
+    }
+    if command == "equity" {
+        let [dir] = rest else { return Err(USAGE.into()) };
+        return truco_solver::sweep::update_equity(dir.as_ref());
     }
     let mut rules = Rules::default();
     if command == "mini" {
@@ -111,23 +118,29 @@ fn ask(args: &[String]) -> Res<()> {
 fn sweep(args: &[String]) -> Res<()> {
     let (dir, rest) = args.split_first().ok_or(USAGE)?;
     let (mut seconds, mut minutes) = (90, 1_000_000);
+    let mut only = vec![];
     for pair in rest.chunks(2) {
         match pair {
             [flag, value] if flag == "--seconds" => seconds = number(value)?,
             [flag, value] if flag == "--minutes" => minutes = number(value)?,
+            [flag, value] if flag == "--only" => {
+                only = value.split_whitespace().map(|s| parse_score(s, 30)).collect::<Res<_>>()?;
+            }
             _ => return Err(USAGE.into()),
         }
     }
-    let done = truco_solver::sweep::run(&truco_solver::sweep::Options {
+    let options = truco_solver::sweep::Options {
         dir: dir.into(),
         seconds: seconds as f64,
         limit: std::time::Duration::from_secs(60 * minutes),
         threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
-    });
-    println!(
-        "{}",
-        if done.map_err(|e| e.to_string())? { "all scores solved" } else { "stopped; run again to resume" }
-    );
+    };
+    let done = if only.is_empty() {
+        truco_solver::sweep::run(&options).map_err(|e| e.to_string())?
+    } else {
+        truco_solver::sweep::run_some(&options, &only)?
+    };
+    println!("{}", if done { "all scores solved" } else { "stopped; run again to resume" });
     Ok(())
 }
 
