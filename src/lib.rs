@@ -1,5 +1,5 @@
 //! Solver for 1v1 Argentine truco, without flor.
-pub mod blueprint;
+pub mod advisor;
 pub mod cards;
 pub mod cfr;
 pub mod classes;
@@ -11,3 +11,5 @@ pub mod games;
 pub mod public;
 pub mod response;
 pub mod sweep;
+#[cfg(target_arch = "wasm32")]
+mod wasm;

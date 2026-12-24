@@ -1,50 +1,93 @@
 # truco-solver
 
-Working towards a game-theory optimal (GTO) solver for 1v1 Argentine truco: to 30
-points, no flor. The exact rules are in [docs/RULES.md](docs/RULES.md).
+A game-theory optimal (GTO) solver for 1v1 Argentine truco: to 30 points, no flor.
+Give it the match score, your cards and what has happened, and it says how often to make
+each move and what the other moves would cost you.
 
-**Status:** the rules engine is complete, and simplified games are solved. The full
-40-card game is not solved yet.
+The exact rules, including two that vary between tables, are in
+[docs/RULES.md](docs/RULES.md).
 
-## Try it
+## What the answers mean
+
+```
+$ truco-solver ask data 28-28 mano "3e 1b 5c"
+ 93.7%  costs  0.00%  play 5c
+  6.3%  costs  0.36%  play 3e
+  0.0%  costs  2.89%  play 1b
+  0.0%  costs  1.00%  truco
+  0.0%  costs  2.25%  envido
+```
+
+The first number is how often to make the move. The second is the chance of winning the
+**match** that it gives up against the best move. Cards are written as number and suit:
+**e**spada, **b**asto, **o**ro, **c**opa.
+
+The strategy is (close to) a Nash equilibrium: no opponent can beat it on average, apart
+from luck and the advantage of being mano. It does not try to exploit weak players.
+
+## Running it
 
 Needs a stable [Rust](https://rustup.rs) toolchain.
 
 ```sh
+cargo run --release -- sweep data          # solve every score; takes hours, can be resumed
+cargo run --release -- ask data 12-20 pie "7e 6e 1b" 3c envido no truco
+scripts/build-web.sh data                  # the web page, into dist/
 cargo test
-cargo run --release -- envido --score 20-20   # envido on its own, full deck
-cargo run --release -- mini                   # full rules, seven-card deck, at 29-29
-cargo run --release -- mini --no-envido --score 0-0
-cargo run --release -- size                   # how big is the full game?
 ```
+
+Scores are always `mano-pie`. Events go in the order they happened, for both players:
+cards, `envido`, `real`, `falta`, `truco` (also for retruco and vale cuatro), `quiero`,
+`no`. After an accepted envido, add the declared scores with the mano's first, such as
+`27/buenas` or `27/30`.
+
+The page needs the `wasm32-unknown-unknown` target (`rustup target add`) and any static
+file server. It runs entirely in the browser.
 
 ## How it works
 
-Truco is a two-player zero-sum game with hidden cards, so it has a Nash equilibrium: a
-strategy that no opponent can beat on average, apart from the advantage of position.
-The solver approximates it with CFR+, then measures **exploitability**, the average
-number of points per hand a perfect opponent would gain. Zero is a perfect solution.
+Truco has about 8 × 10¹² decision points per hand at each match score, too many to list.
+Three things bring that down without giving up on real hands or real bets:
+
+1. **Equivalent hands.** Only the strengths of your cards and your envido matter, so the
+   9,880 possible hands fall into 1,476 classes. All of them are solved at once.
+2. **Tricks two and three are solved exactly**, on the spot, from the hands that each
+   player can still have given everything they did. This takes a fraction of a second.
+3. **Decisions until the envido is settled are solved in advance** for each match score,
+   with the endgames that follow included in the solution.
+
+The algorithm is predictive CFR+, over every hand of both players at each step, with no
+sampling. Players maximise the chance of winning the match, not points: scores are solved
+backwards from 29-29, and each one uses the results of the later ones.
 
 | File | What it does |
 |---|---|
-| `src/cards.rs` | Deck, card strength, envido scores |
-| `src/envido.rs` | Envido betting sequence and point values |
-| `src/engine.rs` | Rules for a complete hand |
-| `src/cfr.rs` | CFR+, exact best response, exploitability |
-| `src/games.rs` | Envido-only and small-deck games for the solver |
+| `src/cards.rs`, `src/envido.rs` | Cards, envido scores and bets |
+| `src/public.rs` | What both players can see, and the legal moves |
+| `src/classes.rs` | Groups of equivalent hands |
+| `src/endgame.rs` | Exact solver for tricks two and three |
+| `src/first_trick.rs` | Solver for the whole hand at one score |
+| `src/sweep.rs` | Solves all the scores |
+| `src/advisor.rs` | Answers a question about a hand in progress |
+| `src/response.rs` | Independent check: a perfect opponent on the real deck |
+| `src/wasm.rs`, `web/` | The web page |
+| `src/engine.rs`, `src/cfr.rs`, `src/games.rs` | Small, exact versions of the game (`mini`, `envido`) |
 
-## What the simplified games leave out
+## How good it is
 
-- `envido` ignores the tricks. In real truco, calling and declaring reveal your cards,
-  so its output is **not** advice for a real hand.
-- `mini` uses a tiny deck, so both players can guess a lot about each other's cards.
-- Payoffs are points, not the chance of winning the match. The two only agree at 29-29.
+Still being measured: the first complete run over all scores is in progress. At 28-28, a
+perfect opponent on the real deck gains 0.4% of match-winning chance per hand, about 0.02
+points.
 
-## Roadmap
+## Simplifications
 
-- [x] Rules engine
-- [x] Envido-only and small-deck solvers, with exploitability
-- [ ] Full deck at a fixed score. A plain tree has about 8 × 10¹² decision points, so
-      this needs sampling and grouping of equivalent hands
-- [ ] All 900 scores, backwards from 29-29, maximising the chance of winning the match
-- [ ] Interface to look up spots, play against the solver and review mistakes
+- Up to 20 points, only scores of 0, 3, 6, 9, 12, 15, 18 and 20 are solved. For others,
+  decisions before the envido is settled come from the closest one. Everything after that
+  is solved for the real score.
+- Until the first trick ends, declared envido scores are remembered in groups (20 to 25,
+  26 to 28 and so on) and suits affect the odds on average. The advisor itself uses the
+  exact declared scores and cards to work out what the opponent may have.
+- Going *al mazo* is left out. Under these rules it never beats playing on, since you can
+  refuse the next call and lose no more than by folding now.
+- Moves that cannot help, such as raising a truco when the current stake already wins you
+  the match, are allowed but not analysed.

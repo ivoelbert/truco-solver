@@ -5,8 +5,23 @@ edition = "2021"
 description = "A game-theory solver for 1v1 Argentine truco (no flor)"
 publish = false
 
+[lib]
+crate-type = ["lib", "cdylib"]
+
+[lints.clippy]
+# Fixed-size chunks read better as they are.
+chunks_exact_to_as_chunks = "allow"
+
 [profile.release]
 debug = 1
 
 [profile.test]
 opt-level = 2
+
+[profile.web]
+inherits = "release"
+debug = 0
+strip = true
+lto = true
+codegen-units = 1
+panic = "abort"

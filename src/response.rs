@@ -3,19 +3,13 @@
 //! This walks the real game: actual cards with suits, exact envido scores and full
 //! memory, none of the grouping the solver uses. It also shares no walking code with
 //! the solver, so it doubles as a check on it.
-use crate::blueprint::Holding;
 use crate::cards::{Card, Hand};
+use crate::classes::Holding;
 use crate::public::{Act, Envido, Equity, Public};
 
 /// Something that says how a hand plays, as probabilities over `Public::actions`.
 pub trait Strategy {
     fn strategy(&self, p: &Public, h: &Holding, out: &mut [f32; 8]);
-}
-
-impl Strategy for crate::blueprint::Blueprint<'_> {
-    fn strategy(&self, p: &Public, h: &Holding, out: &mut [f32; 8]) {
-        crate::blueprint::Blueprint::strategy(self, p, h, out)
-    }
 }
 
 /// One hand the opponent may hold.

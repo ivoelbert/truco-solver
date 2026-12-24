@@ -115,6 +115,33 @@ impl Classes {
     }
 }
 
+/// What a player still holds. Cards already played have been removed.
+#[derive(Clone, Copy, Debug)]
+pub struct Holding {
+    pub class: u16,
+    /// Remaining strengths, increasing; the first `3 - cards played` are valid.
+    pub cards: [u8; 3],
+}
+
+impl Holding {
+    pub fn new(c: &Classes, class: usize) -> Self {
+        Holding { class: class as u16, cards: c.cards[class] }
+    }
+
+    pub fn without(mut self, slot: usize) -> Self {
+        for i in slot..2 {
+            self.cards[i] = self.cards[i + 1];
+        }
+        self.cards[2] = NONE;
+        self
+    }
+
+    /// Whether this slot is a real choice rather than a repeated strength.
+    pub fn distinct(&self, slot: usize) -> bool {
+        slot == 0 || self.cards[slot] != self.cards[slot - 1]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -11,7 +11,11 @@ const USAGE: &str = "usage:
   truco-solver mini [--deck \"1e 3b ...\"] [--score M-P] [--iters N] [--no-envido] [--no-truco]
       Full rules over a small deck, at 29-29 unless told otherwise.
   truco-solver sweep DIR [--seconds S] [--minutes M]
-      Solves the full deck at every score, S seconds each, into DIR. Resumes if stopped.
+      Solves the full deck at every score, about S seconds each, into DIR. Resumes if stopped.
+  truco-solver ask DIR SCORE mano|pie \"HAND\" [EVENT ...]
+      What to do, e.g. ask data 12-20 pie \"7e 6e 1b\" 3c envido no truco
+      Events, in order: cards, envido, real, falta, truco, quiero, no; after an accepted
+      envido the declared scores, mano first: 27/buenas or 27/30.
   truco-solver size [--deals N]
       Estimates the size of the full game from random deals.";
 
@@ -31,6 +35,9 @@ fn main() {
 
 fn run(args: &[String]) -> Res<()> {
     let (command, rest) = args.split_first().ok_or(USAGE)?;
+    if command == "ask" {
+        return ask(rest);
+    }
     if command == "sweep" {
         return sweep(rest);
     }
@@ -72,9 +79,38 @@ fn run(args: &[String]) -> Res<()> {
     Ok(())
 }
 
+fn ask(args: &[String]) -> Res<()> {
+    use truco_solver::advisor::{Answer, Book, Question, Session};
+    use truco_solver::sweep;
+    let [dir, score, me, hand, events @ ..] = args else { return Err(USAGE.into()) };
+    let score = parse_score(score, 30)?;
+    let hand = parse_cards(hand)?.try_into().map_err(|_| "a hand has three cards")?;
+    let me = ["mano", "pie"].iter().position(|x| x == me).ok_or(USAGE)?;
+    let events = events.iter().map(|e| e.parse()).collect::<Res<_>>()?;
+    let dir = std::path::Path::new(dir);
+    let equity = std::sync::Arc::new(sweep::load_equity(dir)?);
+    let nearest = sweep::nearest_solved(score);
+    let bytes = std::fs::read(sweep::file(dir, nearest)).map_err(|e| format!("{nearest:?}: {e}"))?;
+    let book = Book::parse(&bytes).ok_or("damaged file")?;
+    let shared = truco_solver::first_trick::Shared::new();
+    let start = Instant::now();
+    let mut s = Session::new(&shared, equity, &book, Question { score, me, hand, events }, 1.0)?;
+    while s.work() < 1.0 {}
+    match s.answer().unwrap() {
+        Answer::Moves(moves) => moves
+            .iter()
+            .for_each(|(m, p, cost)| println!("{:>5.1}%  costs {:>5.2}%  {m}", p * 100.0, cost * 100.0)),
+        other => println!("{other:?}"),
+    }
+    let (cards, envido) = s.opponent();
+    println!("opponent: average envido {envido:.1}, holds by strength {:.2?}", cards);
+    println!("({:.1?})", start.elapsed());
+    Ok(())
+}
+
 fn sweep(args: &[String]) -> Res<()> {
     let (dir, rest) = args.split_first().ok_or(USAGE)?;
-    let (mut seconds, mut minutes) = (60, 1_000_000);
+    let (mut seconds, mut minutes) = (90, 1_000_000);
     for pair in rest.chunks(2) {
         match pair {
             [flag, value] if flag == "--seconds" => seconds = number(value)?,

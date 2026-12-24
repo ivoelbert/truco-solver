@@ -7,8 +7,7 @@
 //! Two approximations are made: envido scores that have been declared are remembered in
 //! groups, and card removal after the first trick works on strengths, with suits
 //! accounted for on average.
-use crate::blueprint::{Domain, Holding};
-use crate::classes::{Classes, NONE, STRENGTHS};
+use crate::classes::{Classes, Holding, NONE, STRENGTHS};
 use crate::endgame::{self, dot, left, Graph, Mode, Payoff, Shape, Spot, Work, F, L, PAIRS};
 use crate::public::{Act, Acts, Envido, Equity, Public, NO_SCORE};
 use std::cell::RefCell;
@@ -56,6 +55,9 @@ impl Hands {
     }
 }
 
+/// A factor per class of each player, see [`Shared::adjustment`].
+type Adjustment = Rc<[Vec<f32>; 2]>;
+
 /// Tables that do not depend on the match score.
 pub struct Shared {
     pub classes: Classes,
@@ -66,7 +68,7 @@ pub struct Shared {
     lists: Vec<Vec<(u16, u8, u8)>>,
     slot_ok: [Vec<bool>; 3],
     graphs: RefCell<HashMap<Shape, Rc<Graph>>>,
-    adjust: RefCell<HashMap<(Hands, Hands, Relation), Rc<[Vec<f32>; 2]>>>,
+    adjust: RefCell<HashMap<(Hands, Hands, Relation), Adjustment>>,
 }
 
 impl Default for Shared {
@@ -156,7 +158,7 @@ impl Shared {
 
     /// Per class, exact chance of meeting these opponents over the strength-only
     /// estimate that endgames use. Corrects for suits, notably after an envido.
-    fn adjustment(&self, hands: [Hands; 2], rel: Relation) -> Rc<[Vec<f32>; 2]> {
+    fn adjustment(&self, hands: [Hands; 2], rel: Relation) -> Adjustment {
         let key = (hands[0], hands[1], rel);
         if let Some(a) = self.adjust.borrow().get(&key) {
             return a.clone();
@@ -302,7 +304,7 @@ type MemoryKey = (Shape, [u8; 2], [u8; 3], [u8; 2]);
 
 impl Memory {
     pub fn megabytes(&self) -> usize {
-        self.tables.iter().map(|t| t.0.len()).sum::<usize>() * 4 >> 20
+        (self.tables.iter().map(|t| t.0.len()).sum::<usize>() * 4) >> 20
     }
 
     fn id(&mut self, p: &Public, shape: Shape) -> u32 {
@@ -338,6 +340,8 @@ pub struct Settings {
     /// How often players act at random while learning, so that both also learn to answer
     /// plays that a perfect player never makes.
     pub slip: f32,
+    /// Tell apart every declared envido score. Only for solving one that is known.
+    pub exact: bool,
 }
 
 impl Default for Settings {
@@ -350,12 +354,22 @@ impl Default for Settings {
             own_above: 1e-5,
             own_megabytes: 900,
             slip: 0.002,
+            exact: false,
         }
     }
 }
 
+/// Where a solver begins.
+struct Start {
+    public: Public,
+    hands: [Hands; 2],
+    relation: Relation,
+}
+
 pub struct Solver<'a> {
     pub shared: &'a Shared,
+    /// Weight of each hand at the start.
+    prior: [Vec<f32>; 2],
     pub score: [u8; 2],
     equity: Arc<Equity>,
     center: f32,
@@ -378,8 +392,8 @@ pub struct Solver<'a> {
     value_sum: [f64; 3],
     own_bytes: usize,
     average_total: f32,
-    /// Iterations to count as already done when discounting.
-    warm: u32,
+    /// Values of every action, by node, noted during a pass when wanted.
+    noted: Option<HashMap<u32, Vec<f32>>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -396,6 +410,7 @@ enum Pass {
 }
 
 impl<'a> Solver<'a> {
+    /// Solves a whole hand.
     pub fn new(
         shared: &'a Shared,
         equity: Arc<Equity>,
@@ -403,10 +418,65 @@ impl<'a> Solver<'a> {
         settings: Settings,
         memory: Memory,
     ) -> Self {
-        let p = Public::new(score);
+        let all = Hands { led: NONE, lo: 0, hi: shared.classes.len() as u16 };
+        let start = Start { public: Public::new(score), hands: [all, all], relation: Relation::Any };
+        let prior = [shared.classes.prob.clone(), shared.classes.prob.clone()];
+        Self::build_from(shared, equity, &start, prior, settings, memory)
+    }
+
+    /// Solves the rest of the first trick from the middle of a hand. `weights`
+    /// says how likely each player is to hold each class of hand and have got here.
+    pub fn from_middle(
+        shared: &'a Shared,
+        equity: Arc<Equity>,
+        public: &Public,
+        weights: [&[f32]; 2],
+        settings: Settings,
+    ) -> Self {
+        let mut hands = [Hands { led: NONE, lo: 0, hi: shared.classes.len() as u16 }; 2];
+        let lead = public.played[0][0];
+        if lead != NONE {
+            hands[0] = shared.holding(hands[0], lead);
+        }
+        let mut relation = Relation::Any;
+        if let Envido::Accepted { mano, pie, .. } = public.envido {
+            hands[0] = shared.scored(hands[0], mano, mano + 1);
+            if pie == NO_SCORE {
+                hands[1] = shared.scored(hands[1], 0, mano + 1);
+                relation = Relation::PieAtMost;
+            } else {
+                hands[1] = shared.scored(hands[1], pie, pie + 1);
+                relation = Relation::PieAbove;
+            }
+        }
+        let prior = [0, 1].map(|p| {
+            let list = shared.slice(hands[p]);
+            let mut w: Vec<f32> = list.iter().map(|&(k, ..)| weights[p][k as usize]).collect();
+            let total: f32 = w.iter().sum();
+            w.iter_mut().for_each(|w| *w /= total);
+            w
+        });
+        // Declared scores multiply the tree unless they are already known.
+        let exact = !matches!(public.envido, Envido::Open | Envido::Pending(_));
+        let settings = Settings { exact, ..settings };
+        let start = Start { public: *public, hands, relation };
+        Self::build_from(shared, equity, &start, prior, settings, Memory::default())
+    }
+
+    fn build_from(
+        shared: &'a Shared,
+        equity: Arc<Equity>,
+        start: &Start,
+        prior: [Vec<f32>; 2],
+        settings: Settings,
+        memory: Memory,
+    ) -> Self {
+        let p = start.public;
+        let score = p.score;
         let center = (p.payoff(&equity, 0) + p.payoff(&equity, 1)) / 2.0;
         let mut s = Solver {
             shared,
+            prior,
             score,
             equity,
             center,
@@ -428,10 +498,9 @@ impl<'a> Solver<'a> {
             value_sum: [0.0; 3],
             own_bytes: 0,
             average_total: 0.0,
-            warm: 0,
+            noted: None,
         };
-        let all = Hands { led: NONE, lo: 0, hi: shared.classes.len() as u16 };
-        s.build(&p, [all, all], Relation::Any);
+        s.build(&p, start.hands, start.relation);
         let (mut offset, mut at) = (0, 0);
         for n in &mut s.nodes {
             n.offset = offset;
@@ -474,7 +543,7 @@ impl<'a> Solver<'a> {
         format!(
             "{} nodes, {} MB; {} endgames, {live} seen, sharing {} tables, {} MB, {} refreshes",
             self.nodes.len(),
-            (self.regret.len() + self.reach.len()) * 8 >> 20,
+            ((self.regret.len() + self.reach.len()) * 8) >> 20,
             self.leaves.len(),
             self.memory.tables.len(),
             self.memory.megabytes(),
@@ -598,32 +667,8 @@ impl<'a> Solver<'a> {
     }
 
     fn build_leaf(&mut self, p: &Public) -> Next {
+        let (shape, pay) = endgame_of(p, &self.equity, self.center, self.settings.merge);
         let leader = p.leader as usize;
-        let map = |x: u8| {
-            if x == NONE {
-                NONE
-            } else if x as usize == leader {
-                L as u8
-            } else {
-                F as u8
-            }
-        };
-        let max = [leader, 1 - leader].map(|q| (p.need(q) - 1).min(3));
-        let shape = Shape {
-            parda: p.trick_winner(0).is_none(),
-            stake: p.stake,
-            right: if p.stake == 4 { NONE } else { map(p.right) },
-            max_raise: max.map(|m| if m < p.stake { 0 } else { m }),
-            merge: self.settings.merge,
-        };
-        let mut pay = [[0.0; 5]; 2];
-        for (w, row) in pay.iter_mut().enumerate() {
-            for stake in p.stake..=4 {
-                let q = Public { stake, ..*p };
-                let e = q.payoff(&self.equity, if w == L { leader } else { 1 - leader }) - self.center;
-                row[stake as usize] = if leader == 0 { e } else { -e };
-            }
-        }
         let [m, q] = p.played[0];
         self.leaves.push(Leaf {
             public: *p,
@@ -725,8 +770,7 @@ impl<'a> Solver<'a> {
     fn down(&mut self, all: bool) {
         let root = self.nodes.last().unwrap();
         for p in 0..2 {
-            self.reach[root.reach[p]..][..self.shared.classes.len()]
-                .copy_from_slice(&self.shared.classes.prob);
+            self.reach[root.reach[p]..][..self.prior[p].len()].copy_from_slice(&self.prior[p]);
         }
         if all {
             for l in &mut self.leaves {
@@ -904,7 +948,7 @@ impl<'a> Solver<'a> {
                 let order = [l.leader, 1 - l.leader];
                 // Work with total reach 1 so regrets keep a steady scale.
                 let unit = order.map(|p| l.reach[p].iter().map(|x| x / total[p]).collect::<Vec<_>>());
-                let mode = Mode::Predict { keep: 1.0, average: 0.0 };
+                let mode = Mode::Predict { average: 0.0, slip: 0.0 };
                 let reach = [&unit[0][..], &unit[1][..]];
                 let v = endgame::step(&l.graph, &l.pay, reach, regret, &mut [], mode, &mut self.work);
                 for (i, p) in order.into_iter().enumerate() {
@@ -982,7 +1026,27 @@ impl<'a> Solver<'a> {
                 g.pending = 0.0;
             }
         }
-        self.warm = (old.warm + old.iterations).min(100);
+    }
+
+    /// Match equity of each action for the player to act, if both follow the average
+    /// strategy.
+    pub fn action_values(&mut self, p: &Public, h: &Holding) -> Option<Vec<f32>> {
+        if self.noted.is_none() {
+            self.gap();
+        }
+        let &id = self.node_ids.get(p)?;
+        let n = &self.nodes[id as usize];
+        let me = p.to_act();
+        let hands = n.hands[me];
+        let i = self.shared.slice(hands).partition_point(|&(k, ..)| k < h.class);
+        let center = if me == 0 { self.center } else { 1.0 - self.center };
+        let values = &self.noted.as_ref()?[&id];
+        (i < hands.len()).then(|| (0..n.acts.len()).map(|a| center + values[a * hands.len() + i]).collect())
+    }
+
+    pub fn knows(&self, p: &Public) -> bool {
+        let p = if self.settings.exact { *p } else { canonical(p) };
+        self.node_ids.contains_key(&p)
     }
 
     pub fn into_memory(self) -> Memory {
@@ -992,12 +1056,14 @@ impl<'a> Solver<'a> {
     /// Plays random hands with the average strategy and counts how they end.
     pub fn simulate(&self, hands: usize, seed: u64) -> Outcomes {
         let c = &self.shared.classes;
-        let mut rng = seed | 1;
+        let mut rng = seed;
+        // SplitMix64.
         let mut random = move || {
-            rng ^= rng << 13;
-            rng ^= rng >> 7;
-            rng ^= rng << 17;
-            rng
+            rng = rng.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = rng;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
         };
         let mut out = Outcomes::default();
         for _ in 0..hands {
@@ -1054,7 +1120,9 @@ impl<'a> Solver<'a> {
     }
 
     /// First-trick strategies worth keeping: `(situation, actions, hands, strategy)`,
-    /// strategies being `[action][hand]` without the last action, in 63rds.
+    /// strategies being `[action][hand]` without the last action, in 63rds, followed by
+    /// what each action costs against the best one, see [`cost_byte`]. Needs a call to
+    /// [`gap`](Self::gap) first.
     ///
     /// Bets before the envido is settled are always kept; later spots only if they come
     /// up at least `rare` of the time.
@@ -1083,7 +1151,26 @@ impl<'a> Solver<'a> {
                 self.steady(&mut one);
                 (0..one.len()).for_each(|a| sigma[a * len + i] = one[a]);
             }
-            let bytes = sigma[..keep].iter().map(|s| (s * 63.0).round() as u8).collect();
+            let mut bytes: Vec<u8> = sigma[..keep].iter().map(|s| (s * 63.0).round() as u8).collect();
+            let values = &self.noted.as_ref().expect("measure the gap first")[&id];
+            let list = self.shared.slice(hands);
+            let ok =
+                |a: usize, i: usize| a == 0 || a >= n.cards || self.shared.slot_ok[a][list[i].0 as usize];
+            let best: Vec<f32> = (0..len)
+                .map(|i| {
+                    let all = (0..n.acts.len()).filter(|&a| ok(a, i)).map(|a| values[a * len + i]);
+                    all.fold(f32::NEG_INFINITY, f32::max)
+                })
+                .collect();
+            for a in 0..n.acts.len() {
+                bytes.extend((0..len).map(|i| {
+                    if ok(a, i) {
+                        cost_byte(best[i] - values[a * len + i])
+                    } else {
+                        255
+                    }
+                }));
+            }
             let led = hands.led as u16;
             out.push((*p, n.acts.len() as u8, [led, hands.lo, hands.hi], bytes));
         }
@@ -1104,9 +1191,12 @@ impl<'a> Solver<'a> {
         }
         self.leaves.iter_mut().for_each(|l| l.reach.iter_mut().for_each(|r| r.fill(0.0)));
         self.settings.refresh = refresh;
+        self.noted = Some(HashMap::new());
         let own = self.up(Pass::Follow);
+        let noted = self.noted.take();
         let best = [0, 1].map(|p| self.up(Pass::Best(p))[p]);
         let early = [0, 1].map(|p| self.up(Pass::BestEarly(p))[p]);
+        self.noted = noted;
         std::mem::swap(&mut self.regret, &mut self.average);
         let gain = (best[0] + best[1] - own[0] - own[1]) as f64 / 2.0;
         let early = (early[0] + early[1] - own[0] - own[1]) as f64 / 2.0;
@@ -1127,10 +1217,27 @@ impl<'a> Solver<'a> {
                 let total = sums[p].max(1e-12);
                 l.reach[p].iter().map(|x| x / total + 1e-5).collect::<Vec<_>>()
             });
-            let mut e = endgame::Endgame::new(&l.graph, l.pay, unit);
+            let mut e = endgame::Endgame::new(l.graph.clone(), l.pay, unit);
             e.run(iterations);
+            let v = e.pass(endgame::Mode::Average);
+            for (i, p) in order.into_iter().enumerate() {
+                l.value[p].copy_from_slice(&v[i]);
+            }
             l.average = e.average;
         }
+    }
+
+    /// The gap over the first trick, taking the values of polished endgames as they are:
+    /// `(gain of a perfect opponent, mano's match equity)`.
+    pub fn polished_gap(&mut self) -> (f64, f64) {
+        std::mem::swap(&mut self.regret, &mut self.average);
+        self.down(true);
+        self.leaves.iter_mut().for_each(|l| l.reach.iter_mut().for_each(|r| r.fill(0.0)));
+        let own = self.up(Pass::Follow);
+        let best = [0, 1].map(|p| self.up(Pass::Best(p))[p]);
+        std::mem::swap(&mut self.regret, &mut self.average);
+        let gain = (best[0] + best[1] - own[0] - own[1]) as f64 / 2.0;
+        (gain, self.center as f64 + (own[0] - own[1]) as f64 / 2.0)
     }
 
     fn up(&mut self, pass: Pass) -> [f32; 2] {
@@ -1280,6 +1387,15 @@ impl<'a> Solver<'a> {
                     }
                 }
             }
+            if let Some(noted) = &mut self.noted {
+                if n.early || self.settings.exact {
+                    buf.clear();
+                    buf.resize(len, 0.0);
+                    sh.mass(me, n.hands[me], n.hands[you], n.rel, r[you], &mut buf);
+                    let per_hand = mine.iter().enumerate().map(|(i, v)| v / buf[i % len].max(1e-20));
+                    noted.insert(id as u32, per_hand.collect());
+                }
+            }
             let value = &mut self.value[n.reach[me]..][..len];
             let list = sh.slice(n.hands[me]);
             let ok = |a: usize, i: usize| a == 0 || a >= n.cards || sh.slot_ok[a][list[i].0 as usize];
@@ -1326,12 +1442,12 @@ impl<'a> Solver<'a> {
             }
         }
         let root = self.nodes.last().unwrap();
-        [0, 1].map(|p| dot(&self.value[root.reach[p]..][..sh.classes.len()], &sh.classes.prob))
+        [0, 1].map(|p| dot(&self.value[root.reach[p]..][..self.prior[p].len()], &self.prior[p]))
     }
 
     /// Average strategy of a hand, over `p.actions()`.
     pub fn strategy(&self, p: &Public, h: &Holding, out: &mut [f32; 8]) {
-        let p = &canonical(p);
+        let p = &if self.settings.exact { *p } else { canonical(p) };
         out.fill(0.0);
         let me = p.to_act();
         if p.trick == 0 {
@@ -1368,6 +1484,46 @@ impl<'a> Solver<'a> {
             _ => even(p, h, out),
         }
     }
+}
+
+/// Match equity lost, squeezed into a byte that is finest near zero.
+fn cost_byte(cost: f32) -> u8 {
+    (cost.clamp(0.0, 1.0).sqrt() * 100.0).round() as u8
+}
+
+pub fn cost_from_byte(b: u8) -> f32 {
+    (b as f32 / 100.0).powi(2)
+}
+
+/// The endgame that follows a finished first trick, with payoffs relative to `center`.
+pub fn endgame_of(p: &Public, equity: &Equity, center: f32, merge: bool) -> (Shape, Payoff) {
+    let leader = p.leader as usize;
+    let map = |x: u8| {
+        if x == NONE {
+            NONE
+        } else if x as usize == leader {
+            L as u8
+        } else {
+            F as u8
+        }
+    };
+    let max = [leader, 1 - leader].map(|q| (p.need(q) - 1).min(3));
+    let shape = Shape {
+        parda: p.trick_winner(0).is_none(),
+        stake: p.stake,
+        right: if p.stake == 4 { NONE } else { map(p.right) },
+        max_raise: max.map(|m| if m < p.stake { 0 } else { m }),
+        merge,
+    };
+    let mut pay = [[0.0; 5]; 2];
+    for (w, row) in pay.iter_mut().enumerate() {
+        for stake in p.stake..=4 {
+            let q = Public { stake, ..*p };
+            let e = q.payoff(equity, if w == L { leader } else { 1 - leader }) - center;
+            row[stake as usize] = if leader == 0 { e } else { -e };
+        }
+    }
+    (shape, pay)
 }
 
 /// How a hand ended, in terms that carry over to other match scores.
@@ -1434,9 +1590,9 @@ pub fn spot(p: &Public) -> Spot {
 
 /// Position of the acting player's hand in an endgame node.
 pub fn index(c: &Classes, p: &Public, h: &Holding) -> usize {
-    match crate::blueprint::domain(p, p.to_act()) {
-        Domain::Pair => c.pair(h.cards[0], h.cards[1]).unwrap(),
-        Domain::Single => {
+    match p.cards_played(p.to_act()) {
+        1 => c.pair(h.cards[0], h.cards[1]).unwrap(),
+        2 => {
             let lead = p.played[2][p.leader as usize];
             if p.trick == 2 && lead != NONE {
                 // Following in the last trick: only whether `L` wins matters.

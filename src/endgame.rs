@@ -8,6 +8,7 @@
 //! three. Nothing is sampled, so repeated [`step`]s converge smoothly.
 use crate::classes::{Classes, NONE, STRENGTHS};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 pub const L: usize = 0;
 pub const F: usize = 1;
@@ -23,7 +24,8 @@ pub struct Shape {
     pub right: u8,
     /// Highest stake at which each player still gains from raising.
     pub max_raise: [u8; 2],
-    /// Save memory in trick three by grouping similar cards from trick two.
+    /// Save time in trick three by grouping similar cards from trick two. Values are then
+    /// slightly off and no longer cancel out between the players.
     pub merge: bool,
 }
 
@@ -245,19 +247,29 @@ impl Graph {
         out
     }
 
-    /// Strategy for one hand at a spot, over cards by slot and then calls.
-    pub fn strategy(&self, sums: &[f32], spot: &Spot, index: usize, out: &mut [f32; 8]) -> usize {
-        let n = &self.nodes[self.spots[&(spot.stage, spot.history)] as usize];
-        let size = self.sizes(n.stage)[n.actor as usize];
-        let batch = match n.stage {
+    /// How many card combinations are laid side by side at a stage.
+    fn batches(&self, stage: u8) -> usize {
+        [1, S, self.groups, self.groups][stage as usize]
+    }
+
+    /// Which of them a spot belongs to.
+    fn batch(&self, stage: u8, spot: &Spot) -> usize {
+        match stage {
             0 => 0,
             1 => spot.second[0] as usize,
             _ => {
                 let combo = self.combos.iter().find(|c| [c.0, c.1] == spot.second);
                 combo.expect("trick two did not end the hand").2 as usize
             }
-        };
-        let width = size / [1, S, self.groups, self.groups][n.stage as usize];
+        }
+    }
+
+    /// Strategy for one hand at a spot, over cards by slot and then calls.
+    pub fn strategy(&self, sums: &[f32], spot: &Spot, index: usize, out: &mut [f32; 8]) -> usize {
+        let n = &self.nodes[self.spots[&(spot.stage, spot.history)] as usize];
+        let size = self.sizes(n.stage)[n.actor as usize];
+        let batch = self.batch(n.stage, spot);
+        let width = size / self.batches(n.stage);
         let k = n.actions as usize;
         let mut total = 0.0;
         for (a, o) in out[..k].iter_mut().enumerate() {
@@ -336,7 +348,9 @@ pub enum Mode {
     Learn { positive: f32, negative: f32, average: f32 },
     /// Predictive CFR+: `regret` is followed by as many floats again, holding the
     /// totals, while its first half is what they are expected to become.
-    Predict { keep: f32, average: f32 },
+    /// Players act at random a small part of the time, `slip`, so that both also learn
+    /// to answer plays that a perfect player never makes.
+    Predict { average: f32, slip: f32 },
     /// Play the average strategy.
     Average,
     /// One player responds perfectly to the other's average strategy.
@@ -354,6 +368,9 @@ pub struct Work {
     mine: Vec<f32>,
     mass: Vec<f32>,
     back: Vec<f32>,
+    /// Note the values of this node: `[action][hand]`, then the opponent's reach.
+    note: Option<usize>,
+    noted: Vec<f32>,
 }
 
 fn add(out: &mut [f32], x: &[f32]) {
@@ -412,6 +429,21 @@ impl Graph {
                 out.iter_mut().zip(other.chunks_exact(2)).for_each(|(o, r)| *o = r[0] + r[1]);
             }
             _ => out.chunks_exact_mut(2).zip(other).for_each(|(o, r)| o.fill(*r)),
+        }
+    }
+
+    fn add_slips(&self, n: &Node, len: usize, slip: f32, sigma: &mut [f32]) {
+        let k = n.actions as f32;
+        for (a, s) in sigma.chunks_exact_mut(len).enumerate() {
+            if n.turn && n.stage < 2 {
+                for (i, s) in s.iter_mut().enumerate() {
+                    let d = self.t.distinct[i % PAIRS];
+                    let even = if a == 1 { d } else { 1.0 } / (k - 1.0 + d);
+                    *s = *s * (1.0 - slip) + slip * even;
+                }
+            } else {
+                s.iter_mut().for_each(|s| *s = *s * (1.0 - slip) + slip / k);
+            }
         }
     }
 
@@ -481,6 +513,11 @@ pub fn step(
         let at = n.offset as usize;
         let source = if let Mode::Learn { .. } | Mode::Predict { .. } = mode { &*regret } else { &*average };
         g.match_regrets(n, &source[at..at + k * len], len, &mut w.sigma[at..at + k * len], &mut w.mass);
+        if let Mode::Predict { slip, .. } = mode {
+            if slip > 0.0 {
+                g.add_slips(n, len, slip, &mut w.sigma[at..at + k * len]);
+            }
+        }
         let sigma = &w.sigma[at..at + k * len];
         let (below, here) = w.reach.split_at_mut(n.reach[0] as usize);
         let own = [&here[..size[0]], &here[size[0]..size[0] + size[1]]];
@@ -568,7 +605,7 @@ pub fn step(
     }
 
     // Up.
-    for n in &g.nodes {
+    for (id, n) in g.nodes.iter().enumerate() {
         let size = g.sizes(n.stage);
         let me = n.actor as usize;
         let you = 1 - me;
@@ -678,6 +715,12 @@ pub fn step(
         }
         let mine = &w.mine[..k * len];
         let cards = n.turn && n.stage < 2;
+        if w.note == Some(id) {
+            g.opponent_mass(n.stage, me, r[you], &mut w.mass[..len]);
+            w.noted.clear();
+            w.noted.extend_from_slice(mine);
+            w.noted.extend_from_slice(&w.mass[..len]);
+        }
         if mode == Mode::Best(me) {
             value.copy_from_slice(&mine[..len]);
             for a in 1..k {
@@ -693,7 +736,7 @@ pub fn step(
                 add_product(value, &mine[a * len..], &sigma[a * len..][..len]);
             }
         }
-        if let Mode::Predict { keep, average: weight } = mode {
+        if let Mode::Predict { average: weight, .. } = mode {
             let (guess, total) = regret.split_at_mut(g.floats);
             for a in 0..k {
                 let guess = &mut guess[at + a * len..][..len];
@@ -701,7 +744,7 @@ pub fn step(
                 let v = &mine[a * len..][..len];
                 for i in 0..len {
                     let gain = v[i] - value[i];
-                    total[i] = (total[i] * keep + gain).max(0.0);
+                    total[i] = (total[i] + gain).max(0.0);
                     guess[i] = (total[i] + gain).max(0.0);
                 }
                 if cards && a == 1 {
@@ -825,14 +868,15 @@ fn second_trick_up(
 }
 
 /// Solves one endgame and keeps its average strategy.
-pub struct Endgame<'a> {
-    pub graph: &'a Graph,
+pub struct Endgame {
+    pub graph: Rc<Graph>,
     pay: Payoff,
     reach: [Vec<f32>; 2],
     regret: Vec<f32>,
     pub average: Vec<f32>,
     work: Work,
-    iterations: u32,
+    pub iterations: u32,
+    pub slip: f32,
 }
 
 /// Discounts for iteration `t`, following DCFR with exponents 1.5, 0 and 2.
@@ -841,16 +885,17 @@ pub fn schedule(t: u32) -> Mode {
     Mode::Learn { positive: x / (x + 1.0), negative: 0.5, average: (t as f32 / 100.0).powi(2) }
 }
 
-impl<'a> Endgame<'a> {
-    pub fn new(graph: &'a Graph, pay: Payoff, reach: [Vec<f32>; 2]) -> Self {
+impl Endgame {
+    pub fn new(graph: Rc<Graph>, pay: Payoff, reach: [Vec<f32>; 2]) -> Self {
         let zeros = vec![0.0; graph.floats];
         let regret = vec![0.0; 2 * graph.floats];
-        Endgame { graph, pay, reach, regret, average: zeros, work: Work::default(), iterations: 0 }
+        Endgame { graph, pay, reach, regret, average: zeros, work: Work::default(), iterations: 0, slip: 0.0 }
     }
 
     pub fn run(&mut self, iterations: u32) {
         for _ in 0..iterations {
-            let mode = Mode::Predict { keep: 1.0, average: (self.iterations as f32 / 100.0).powi(3) };
+            let average = (self.iterations as f32 / 100.0).powi(3);
+            let mode = Mode::Predict { average, slip: self.slip };
             self.pass(mode);
             self.iterations += 1;
         }
@@ -858,7 +903,24 @@ impl<'a> Endgame<'a> {
 
     pub fn pass(&mut self, mode: Mode) -> [[f32; PAIRS]; 2] {
         let reach = [&self.reach[0][..], &self.reach[1][..]];
-        step(self.graph, &self.pay, reach, &mut self.regret, &mut self.average, mode, &mut self.work)
+        step(&self.graph, &self.pay, reach, &mut self.regret, &mut self.average, mode, &mut self.work)
+    }
+
+    /// What each action is worth to a hand, in payoff units, if both follow the average
+    /// strategy.
+    pub fn action_values(&mut self, spot: &Spot, index: usize) -> Vec<f32> {
+        let graph = self.graph.clone();
+        let id = graph.spots[&(spot.stage, spot.history)] as usize;
+        let n = &graph.nodes[id];
+        let size = graph.sizes(n.stage)[n.actor as usize];
+        let at = graph.batch(n.stage, spot) * size / graph.batches(n.stage) + index;
+        self.work.note = Some(id);
+        self.pass(Mode::Average);
+        self.work.note = None;
+        let noted = &self.work.noted;
+        let k = n.actions as usize;
+        let reach = noted[k * size + at].max(1e-20);
+        (0..k).map(|a| noted[a * size + at] / reach).collect()
     }
 
     /// `(value for L, average gain of a perfect opponent)`, per hand that gets here.
@@ -891,8 +953,9 @@ mod tests {
         let c = Classes::new();
         for parda in [false, true] {
             for (stake, right) in [(1, NONE), (2, L as u8), (3, F as u8), (4, NONE)] {
-                let g = Graph::new(&c, Shape { parda, stake, right, max_raise: [3, 3], merge: false });
-                let mut e = Endgame::new(&g, points(), [even(), even()]);
+                let g =
+                    Rc::new(Graph::new(&c, Shape { parda, stake, right, max_raise: [3, 3], merge: false }));
+                let mut e = Endgame::new(g, points(), [even(), even()]);
                 e.run(300);
                 let (value, gain) = e.quality();
                 assert!(gain > -1e-4 && gain < 0.01, "{parda} {stake} {right}: {value} {gain}");
@@ -904,25 +967,25 @@ mod tests {
     #[test]
     fn values_are_zero_sum() {
         let c = Classes::new();
-        for merge in [false] {
-            let g = Graph::new(&c, Shape { parda: false, stake: 1, right: NONE, max_raise: [3, 3], merge });
-            let mut e = Endgame::new(&g, points(), [even(), even()]);
-            e.run(20);
-            let v = e.pass(Mode::Average);
-            let sum = |p: usize| v[p].iter().zip(&e.reach[p]).map(|(v, r)| v * r).sum::<f32>();
-            assert!((sum(L) + sum(F)).abs() < 1e-4, "{} {}", sum(L), sum(F));
-        }
+        let shape = Shape { parda: false, stake: 1, right: NONE, max_raise: [3, 3], merge: false };
+        let mut e = Endgame::new(Rc::new(Graph::new(&c, shape)), points(), [even(), even()]);
+        e.run(20);
+        let v = e.pass(Mode::Average);
+        let sum = |p: usize| v[p].iter().zip(&e.reach[p]).map(|(v, r)| v * r).sum::<f32>();
+        assert!((sum(L) + sum(F)).abs() < 1e-4, "{} {}", sum(L), sum(F));
     }
 
     /// A player holding the two best cards after winning the first trick cannot lose.
     #[test]
     fn unbeatable_hand_wins() {
         let c = Classes::new();
-        let g =
-            Graph::new(&c, Shape { parda: false, stake: 1, right: NONE, max_raise: [3, 3], merge: false });
+        let g = Rc::new(Graph::new(
+            &c,
+            Shape { parda: false, stake: 1, right: NONE, max_raise: [3, 3], merge: false },
+        ));
         let mut nuts = vec![0.0; PAIRS];
         nuts[c.pair(12, 13).unwrap()] = 1.0;
-        let mut e = Endgame::new(&g, points(), [nuts, even()]);
+        let mut e = Endgame::new(g, points(), [nuts, even()]);
         e.run(200);
         assert!((e.quality().0 - 1.0).abs() < 0.01, "{}", e.quality().0);
     }

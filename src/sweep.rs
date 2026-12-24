@@ -12,16 +12,38 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Barrier, Mutex};
 use std::time::{Duration, Instant};
 
-/// Scores solved when both players are below 21.
+/// Up to 20 points only these are solved, for either player.
 const GRID: [u8; 8] = [0, 3, 6, 9, 12, 15, 18, 20];
 
 pub fn is_solved(score: [u8; 2]) -> bool {
-    score.iter().any(|&s| s > 20) || score.iter().all(|s| GRID.contains(s))
+    nearest_solved(score) == score
+}
+
+/// The solved score that stands in for this one before the envido is settled.
+pub fn nearest_solved(score: [u8; 2]) -> [u8; 2] {
+    let near = |s: u8| *GRID.iter().min_by_key(|&&g| (g as i32 - s as i32).abs()).unwrap();
+    score.map(|s| if s > 20 { s } else { near(s) })
+}
+
+/// Match equities, or rough guesses for scores that are not solved yet.
+pub fn load_equity(dir: &Path) -> Result<Equity, String> {
+    let mut out = Equity::default();
+    if let Ok(b) = std::fs::read(dir.join("equity.bin")) {
+        out.0 = b.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+        return Ok(out);
+    }
+    for i in 0..900u16 {
+        let s = [(i / 30) as u8, (i % 30) as u8];
+        if let Some((value, _)) = load(&file(dir, s)) {
+            out.0[i as usize] = value;
+        }
+    }
+    Ok(out)
 }
 
 pub struct Options {
     pub dir: PathBuf,
-    /// Time per score, doubled when both players are close to winning.
+    /// Time per score, up to twice as much early in the match.
     pub seconds: f64,
     /// Start no new score after this long.
     pub limit: Duration,
@@ -97,29 +119,35 @@ fn worker(o: &Options, id: usize, start: Instant, done: &Mutex<Done>, barrier: &
                 (score, Arc::new(d.equity.clone()))
             };
             let t = Instant::now();
-            let settings = Settings::default();
+            // Merging similar cards in the endgames saves half the time. It costs a little
+            // accuracy when somebody needs one point, and there is no hurry there.
+            let close = score.contains(&29);
+            let settings = Settings { merge: !close, ..Settings::default() };
             let mut s = match last.take() {
                 Some(old) => Solver::after(old, equity.clone(), score, settings, 60, 0.5),
                 None => Solver::new(&shared, equity.clone(), score, settings, Memory::default()),
             };
-            // Every point counts at the very end, and strategies take longer to settle.
-            let budget = if score.iter().all(|&s| s >= 22) { 2.0 } else { 1.0 } * o.seconds;
+            // Early in the match there are more ways to bet, so it takes longer.
+            let early = score.iter().filter(|&&s| s <= 20).count();
+            let budget = o.seconds * if close { 1.0 } else { [1.35, 1.35, 2.0][early] };
             while s.iterations < 400 && t.elapsed().as_secs_f64() < budget {
                 s.run(10);
             }
-            let (gap, value, early) = s.gap();
-            let outcomes = s.simulate(300_000, 0x1234_5678_9ABC_DEF1);
+            let (gap, solved, early) = s.gap();
+            // Real deals, unlike the solver's own figure, which treats suits roughly.
+            let outcomes = s.simulate(1_000_000, 1);
+            let value = outcomes.equity(score, &equity);
             println!(
-                "{:>2}-{:<2} equity {value:.4} (simulated {:.4}) gap {gap:.5} early {early:.5} {} iterations {:.0?}",
+                "{:>2}-{:<2} equity {value:.4} (solver {solved:.4}) gap {gap:.5} early {early:.5} {} iterations {:.0?}",
                 score[0],
                 score[1],
-                outcomes.equity(score, &equity),
                 s.iterations,
                 t.elapsed()
             );
-            save(&file(&o.dir, score), &mut s, value as f32, early as f32, &outcomes).expect("save");
+            let bytes = encode(&mut s, value, early as f32, &outcomes);
+            save(&file(&o.dir, score), &bytes).expect("save");
             let mut d = done.lock().unwrap();
-            d.equity.0[score[0] as usize * 30 + score[1] as usize] = value as f32;
+            d.equity.0[score[0] as usize * 30 + score[1] as usize] = value;
             d.outcomes.insert(score, outcomes);
             last = Some(s);
         }
@@ -139,19 +167,22 @@ fn worker(o: &Options, id: usize, start: Instant, done: &Mutex<Done>, barrier: &
     }
 }
 
+/// Outcomes at the closest score solved so far.
 fn nearest(outcomes: &HashMap<[u8; 2], Outcomes>, s: [u8; 2]) -> &Outcomes {
+    let near = |o: &[u8; 2]| (0..2).all(|i| if s[i] > 20 { o[i] == s[i] } else { o[i] <= 20 });
     let distance = |o: &[u8; 2]| {
         let [a, b] = [0, 1].map(|i| (o[i] as i32 - s[i] as i32).pow(2));
         // Break ties the same way every time.
         (a + b, o[0])
     };
-    outcomes.iter().filter(|(o, _)| o.iter().all(|&x| x <= 20)).min_by_key(|(o, _)| distance(o)).unwrap().1
+    outcomes.iter().filter(|(o, _)| near(o)).min_by_key(|(o, _)| distance(o)).unwrap().1
 }
 
-const MAGIC: &[u8; 4] = b"TRU1";
+const MAGIC: &[u8; 4] = b"TRU2";
 
-/// Little-endian: magic, equity, gap, outcomes, then the stored decisions.
-fn save(path: &Path, s: &mut Solver, value: f32, early: f32, outcomes: &Outcomes) -> std::io::Result<()> {
+/// The solution in the form `advisor::Book` reads. Little-endian: magic, equity, gap,
+/// outcomes, then the stored decisions. Needs a call to `Solver::gap` first.
+pub fn encode(s: &mut Solver, value: f32, early: f32, outcomes: &Outcomes) -> Vec<u8> {
     let mut out: Vec<u8> = MAGIC.to_vec();
     out.extend(value.to_le_bytes());
     out.extend(early.to_le_bytes());
@@ -171,8 +202,12 @@ fn save(path: &Path, s: &mut Solver, value: f32, early: f32, outcomes: &Outcomes
         out.extend(hi.to_le_bytes());
         out.extend(strategy);
     }
+    out
+}
+
+fn save(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let part = path.with_extension("part");
-    std::fs::File::create(&part)?.write_all(&out)?;
+    std::fs::File::create(&part)?.write_all(bytes)?;
     std::fs::rename(part, path)
 }
 
