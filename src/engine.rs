@@ -28,13 +28,7 @@ pub struct Rules {
 
 impl Default for Rules {
     fn default() -> Self {
-        Rules {
-            target: 30,
-            score: [0, 0],
-            envido: true,
-            truco: true,
-            early_mazo: 2,
-        }
+        Rules { target: 30, score: [0, 0], envido: true, truco: true, early_mazo: 2 }
     }
 }
 

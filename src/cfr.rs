@@ -65,13 +65,7 @@ impl Solver {
             for (i, s) in frontier.iter().enumerate() {
                 let Some(player) = game.player(s) else {
                     let utility = game.utility(s);
-                    nodes.push(Node {
-                        player: TERMINAL,
-                        actions: 0,
-                        offset: 0,
-                        first_child: 0,
-                        utility,
-                    });
+                    nodes.push(Node { player: TERMINAL, actions: 0, offset: 0, first_child: 0, utility });
                     continue;
                 };
                 let actions = game.actions(s);
@@ -174,11 +168,7 @@ impl Solver {
             for a in 0..n.actions as usize {
                 let child = n.first_child as usize + a;
                 for (p, reach) in self.reach.iter_mut().enumerate() {
-                    let play = if p == n.player as usize {
-                        strategy[n.offset as usize + a]
-                    } else {
-                        1.0
-                    };
+                    let play = if p == n.player as usize { strategy[n.offset as usize + a] } else { 1.0 };
                     reach[child] = reach[i] * play;
                 }
             }
@@ -193,19 +183,14 @@ impl Solver {
                 n.utility
             } else {
                 (0..n.actions as usize)
-                    .map(|a| {
-                        strategy[n.offset as usize + a] * self.value[n.first_child as usize + a]
-                    })
+                    .map(|a| strategy[n.offset as usize + a] * self.value[n.first_child as usize + a])
                     .sum()
             };
         }
     }
 
     fn root_value(&self) -> f64 {
-        self.levels[0]
-            .clone()
-            .map(|i| self.chance[i] * self.value[i])
-            .sum()
+        self.levels[0].clone().map(|i| self.chance[i] * self.value[i]).sum()
     }
 
     pub fn average_strategy(&self) -> Vec<f64> {
@@ -274,17 +259,7 @@ impl Solver {
         let &(offset, n) = self.infosets.get(key)?;
         let raw = &self.average[offset as usize..offset as usize + n as usize];
         let total: f64 = raw.iter().sum();
-        Some(
-            raw.iter()
-                .map(|x| {
-                    if total > 0.0 {
-                        x / total
-                    } else {
-                        1.0 / n as f64
-                    }
-                })
-                .collect(),
-        )
+        Some(raw.iter().map(|x| if total > 0.0 { x / total } else { 1.0 / n as f64 }).collect())
     }
 }
 
@@ -294,11 +269,7 @@ fn normalize(slots: &[(u32, u8)], from: &[f64], to: &mut [f64]) {
         let range = offset as usize..offset as usize + n as usize;
         let total: f64 = from[range.clone()].iter().sum();
         for i in range {
-            to[i] = if total > 0.0 {
-                from[i] / total
-            } else {
-                1.0 / n as f64
-            };
+            to[i] = if total > 0.0 { from[i] / total } else { 1.0 / n as f64 };
         }
     }
 }

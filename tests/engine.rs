@@ -21,11 +21,7 @@ fn start(mano: &str, pie: &str) -> State {
 
 fn play(mut s: State, actions: &[Action]) -> State {
     for &a in actions {
-        assert!(
-            s.legal_actions().contains(&a),
-            "{a:?} not legal in {:?}",
-            s.legal_actions()
-        );
+        assert!(s.legal_actions().contains(&a), "{a:?} not legal in {:?}", s.legal_actions());
         s.apply(a);
     }
     s
@@ -62,10 +58,7 @@ fn trick_winner_leads_and_mano_leads_after_parda() {
 #[test]
 fn plain_hand_is_worth_one() {
     let s = start("1e 1b 4e", "4b 5b 6b");
-    assert_eq!(
-        result(s, &[card("1e"), card("4b"), card("1b"), card("5b")]),
-        [1, 0]
-    );
+    assert_eq!(result(s, &[card("1e"), card("4b"), card("1b"), card("5b")]), [1, 0]);
 }
 
 #[test]
@@ -75,11 +68,9 @@ fn truco_stakes() {
     assert_eq!(result(s(), &[Raise, Raise, NoQuiero]), [0, 2]);
     assert_eq!(result(s(), &[Raise, Raise, Raise, NoQuiero]), [3, 0]);
     let win = [card("1e"), card("4b"), card("1b"), card("5b")];
-    for (calls, points) in [
-        (vec![Raise, Quiero], 2),
-        (vec![Raise, Raise, Quiero], 3),
-        (vec![Raise, Raise, Raise, Quiero], 4),
-    ] {
+    for (calls, points) in
+        [(vec![Raise, Quiero], 2), (vec![Raise, Raise, Quiero], 3), (vec![Raise, Raise, Raise, Quiero], 4)]
+    {
         assert_eq!(result(s(), &[calls, win.to_vec()].concat()), [points, 0]);
     }
 }
@@ -99,10 +90,7 @@ fn only_the_player_who_accepted_may_raise_again() {
 fn envido_ties_go_to_the_mano() {
     let s = play(start("7e 6e 4b", "7o 6o 4c"), &[Envido(E), Quiero]);
     assert_eq!(s.points(), [2, 0]);
-    let s = play(
-        start("7e 5e 4b", "7o 6o 4c"),
-        &[Envido(E), Envido(Real), Quiero],
-    );
+    let s = play(start("7e 5e 4b", "7o 6o 4c"), &[Envido(E), Envido(Real), Quiero]);
     assert_eq!(s.points(), [0, 5]);
     assert!(!s.is_over());
 }
@@ -122,10 +110,7 @@ fn envido_window_closes() {
     let s = play(start("1e 1b 4e", "4b 5b 6b"), &[card("4e")]);
     assert!(s.legal_actions().iter().any(is_envido));
     // Calling truco after the mano has played leaves the mano without envido.
-    assert!(!play(s.clone(), &[Raise])
-        .legal_actions()
-        .iter()
-        .any(is_envido));
+    assert!(!play(s.clone(), &[Raise]).legal_actions().iter().any(is_envido));
     let after = play(s, &[card("4b")]);
     assert!(!after.legal_actions().iter().any(is_envido));
     let accepted = play(start("1e 1b 4e", "4b 5b 6b"), &[Raise, Quiero, card("4e")]);
@@ -134,24 +119,15 @@ fn envido_window_closes() {
 
 #[test]
 fn falta_is_what_the_leader_needs() {
-    let rules = Rules {
-        score: [22, 10],
-        ..Rules::default()
-    };
-    let s = play(
-        start_with(rules, "7e 5e 4b", "7o 6o 4c"),
-        &[Envido(Falta), Quiero],
-    );
+    let rules = Rules { score: [22, 10], ..Rules::default() };
+    let s = play(start_with(rules, "7e 5e 4b", "7o 6o 4c"), &[Envido(Falta), Quiero]);
     assert_eq!(s.points(), [0, 8]);
     assert!(!s.is_over());
 }
 
 #[test]
 fn reaching_the_target_ends_the_hand() {
-    let rules = Rules {
-        score: [29, 29],
-        ..Rules::default()
-    };
+    let rules = Rules { score: [29, 29], ..Rules::default() };
     let s = start_with(rules, "7e 6e 4b", "1e 1b 7o");
     assert_eq!(result(s, &[Raise, Envido(E), NoQuiero]), [0, 1]);
 }
@@ -164,14 +140,8 @@ fn mazo_price() {
     assert_eq!(result(s(), &[card("4e"), Mazo]), [1, 0]);
     assert_eq!(result(s(), &[Envido(E), NoQuiero, Mazo]), [1, 1]);
     assert_eq!(result(s(), &[Raise, Quiero, Mazo]), [0, 2]);
-    let one = Rules {
-        early_mazo: 1,
-        ..Rules::default()
-    };
-    assert_eq!(
-        result(start_with(one, "4e 5b 6o", "1e 1b 4b"), &[Mazo]),
-        [0, 1]
-    );
+    let one = Rules { early_mazo: 1, ..Rules::default() };
+    assert_eq!(result(start_with(one, "4e 5b 6o", "1e 1b 4b"), &[Mazo]), [0, 1]);
 }
 
 /// Random play-outs from many scores: always terminates, always pays someone,
@@ -192,14 +162,7 @@ fn random_hands_are_sound() {
             continue;
         }
         let score = [rand(30) as u8, rand(30) as u8];
-        let mut s = State::new(
-            Rules {
-                score,
-                ..Rules::default()
-            },
-            a,
-            b,
-        );
+        let mut s = State::new(Rules { score, ..Rules::default() }, a, b);
         let mut steps = 0;
         while !s.is_over() {
             let actions = s.legal_actions();

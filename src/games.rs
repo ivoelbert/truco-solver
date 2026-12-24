@@ -83,12 +83,7 @@ pub struct EnvidoState {
 pub fn envido_joint() -> Vec<[f64; 34]> {
     let hands: Vec<(u64, usize)> = all_hands(&full_deck())
         .iter()
-        .map(|h| {
-            (
-                h.iter().fold(0, |m, c| m | 1 << c.0),
-                envido_score(h) as usize,
-            )
-        })
+        .map(|h| (h.iter().fold(0, |m, c| m | 1 << c.0), envido_score(h) as usize))
         .collect();
     let mut count = vec![[0u64; 34]; 34];
     for (ma, sa) in &hands {
@@ -97,10 +92,7 @@ pub fn envido_joint() -> Vec<[f64; 34]> {
         }
     }
     let total: u64 = count.iter().flatten().sum();
-    count
-        .iter()
-        .map(|row| row.map(|c| c as f64 / total as f64))
-        .collect()
+    count.iter().map(|row| row.map(|c| c as f64 / total as f64)).collect()
 }
 
 impl EnvidoGame {
@@ -142,13 +134,7 @@ impl Game for EnvidoGame {
             for (b, &p) in row.iter().enumerate().filter(|(_, &p)| p > 0.0) {
                 let scores = [a as u8, b as u8];
                 out.push((
-                    EnvidoState {
-                        scores,
-                        bets: Bets::default(),
-                        to_act: 0,
-                        payoff: None,
-                        history: vec![],
-                    },
+                    EnvidoState { scores, bets: Bets::default(), to_act: 0, payoff: None, history: vec![] },
                     p,
                 ));
             }

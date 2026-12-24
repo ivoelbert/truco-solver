@@ -10,6 +10,8 @@ const USAGE: &str = "usage:
       Envido on its own, full deck. Prints the opening strategy.
   truco-solver mini [--deck \"1e 3b ...\"] [--score M-P] [--iters N] [--no-envido] [--no-truco]
       Full rules over a small deck, at 29-29 unless told otherwise.
+  truco-solver sweep DIR [--seconds S] [--minutes M]
+      Solves the full deck at every score, S seconds each, into DIR. Resumes if stopped.
   truco-solver size [--deals N]
       Estimates the size of the full game from random deals.";
 
@@ -29,6 +31,9 @@ fn main() {
 
 fn run(args: &[String]) -> Res<()> {
     let (command, rest) = args.split_first().ok_or(USAGE)?;
+    if command == "sweep" {
+        return sweep(rest);
+    }
     let mut rules = Rules::default();
     if command == "mini" {
         // The last hand of a match, where the tree is small enough to solve.
@@ -67,19 +72,38 @@ fn run(args: &[String]) -> Res<()> {
     Ok(())
 }
 
+fn sweep(args: &[String]) -> Res<()> {
+    let (dir, rest) = args.split_first().ok_or(USAGE)?;
+    let (mut seconds, mut minutes) = (60, 1_000_000);
+    for pair in rest.chunks(2) {
+        match pair {
+            [flag, value] if flag == "--seconds" => seconds = number(value)?,
+            [flag, value] if flag == "--minutes" => minutes = number(value)?,
+            _ => return Err(USAGE.into()),
+        }
+    }
+    let done = truco_solver::sweep::run(&truco_solver::sweep::Options {
+        dir: dir.into(),
+        seconds: seconds as f64,
+        limit: std::time::Duration::from_secs(60 * minutes),
+        threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
+    });
+    println!(
+        "{}",
+        if done.map_err(|e| e.to_string())? { "all scores solved" } else { "stopped; run again to resume" }
+    );
+    Ok(())
+}
+
 fn number(s: &str) -> Res<u64> {
     s.parse().map_err(|_| format!("'{s}' is not a number"))
 }
 
 fn parse_score(s: &str, target: u8) -> Res<[u8; 2]> {
-    let parsed = s
-        .split_once('-')
-        .and_then(|(a, b)| Some([a.parse().ok()?, b.parse().ok()?]));
+    let parsed = s.split_once('-').and_then(|(a, b)| Some([a.parse().ok()?, b.parse().ok()?]));
     parsed
         .filter(|s: &[u8; 2]| s.iter().all(|&x| x < target))
-        .ok_or(format!(
-            "'{s}' is not a score like 12-20, each below {target}"
-        ))
+        .ok_or(format!("'{s}' is not a score like 12-20, each below {target}"))
 }
 
 fn solve<G: Game>(game: &G, iters: u64) -> Res<Solver> {
@@ -110,26 +134,15 @@ fn solve<G: Game>(game: &G, iters: u64) -> Res<Solver> {
 fn envido(rules: Rules, iters: u64) -> Res<()> {
     let solver = solve(&EnvidoGame { rules }, iters)?;
     let row = |player, score, history: &[EnvidoAction]| {
-        let s = solver
-            .strategy_at(&EnvidoGame::key(player, score, history))
-            .unwrap();
-        s.iter()
-            .map(|p| format!("{:>7.1}", 100.0 * p))
-            .collect::<String>()
+        let s = solver.strategy_at(&EnvidoGame::key(player, score, history)).unwrap();
+        s.iter().map(|p| format!("{:>7.1}", 100.0 * p)).collect::<String>()
     };
     let scores = || (0..8).chain(20..34);
-    println!(
-        "\nOpening, % of the time\n        mano{:24}  pie, after a pass",
-        ""
-    );
+    println!("\nOpening, % of the time\n        mano{:24}  pie, after a pass", "");
     let head = "   pass envido   real  falta";
     println!("score{head}   {head}");
     for s in scores() {
-        println!(
-            "{s:>5}{}   {}",
-            row(0, s, &[]),
-            row(1, s, &[EnvidoAction::Pass])
-        );
+        println!("{s:>5}{}   {}", row(0, s, &[]), row(1, s, &[EnvidoAction::Pass]));
     }
     println!("\nPie facing an envido, % of the time");
     println!("score quiero     no envido   real  falta");
@@ -174,8 +187,5 @@ fn size(rules: Rules, deals: u64) {
     println!("average over {deals} deals ({:.1?}):", start.elapsed());
     println!("  decisions per deal: {:.0}", per_deal(total.0));
     println!("  endings per deal:   {:.0}", per_deal(total.1));
-    println!(
-        "  decisions over all 76,767,600 deals: {:.2e}",
-        per_deal(total.0) * 76_767_600.0
-    );
+    println!("  decisions over all 76,767,600 deals: {:.2e}", per_deal(total.0) * 76_767_600.0);
 }

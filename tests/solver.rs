@@ -52,17 +52,10 @@ impl Game for Kuhn {
 #[test]
 fn kuhn_poker_has_the_known_value() {
     let mut s = Solver::build(&Kuhn, 1000).unwrap();
-    assert!(
-        s.exploitability() > 0.1,
-        "uniform play should be exploitable"
-    );
+    assert!(s.exploitability() > 0.1, "uniform play should be exploitable");
     s.run(20_000);
     assert!(s.exploitability() < 1e-3, "{}", s.exploitability());
-    assert!(
-        (s.game_value() + 1.0 / 18.0).abs() < 1e-3,
-        "{}",
-        s.game_value()
-    );
+    assert!((s.game_value() + 1.0 / 18.0).abs() < 1e-3, "{}", s.game_value());
 }
 
 #[test]
@@ -79,13 +72,7 @@ fn envido_deals_are_a_distribution() {
 
 #[test]
 fn envido_converges() {
-    let mut s = Solver::build(
-        &EnvidoGame {
-            rules: Rules::default(),
-        },
-        1_000_000,
-    )
-    .unwrap();
+    let mut s = Solver::build(&EnvidoGame { rules: Rules::default() }, 1_000_000).unwrap();
     s.run(2000);
     assert!(s.exploitability() < 0.01, "{}", s.exploitability());
 }
@@ -98,28 +85,19 @@ fn converges(rules: Rules, deck: &str, iters: u64) {
     let before = s.exploitability();
     s.run(iters);
     let after = s.exploitability();
-    assert!(
-        after >= -1e-9,
-        "a best response cannot lose to equilibrium: {after}"
-    );
+    assert!(after >= -1e-9, "a best response cannot lose to equilibrium: {after}");
     assert!(after < 0.02 && after < before / 10.0, "{before} -> {after}");
 }
 
 #[test]
 fn mini_truco_converges() {
-    let rules = Rules {
-        envido: false,
-        ..Rules::default()
-    };
+    let rules = Rules { envido: false, ..Rules::default() };
     converges(rules, "1e 7o 3e 3b 2o 12o 4e", 300);
 }
 
 /// Envido and truco solved together, on the last hand of the match.
 #[test]
 fn full_rules_converge_at_29_all() {
-    let rules = Rules {
-        score: [29, 29],
-        ..Rules::default()
-    };
+    let rules = Rules { score: [29, 29], ..Rules::default() };
     converges(rules, "1e 7o 3e 3b 2o 12o 4e", 40);
 }

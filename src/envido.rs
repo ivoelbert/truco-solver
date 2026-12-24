@@ -9,7 +9,7 @@ pub enum Call {
 
 /// Calls made so far. Plain envido may be repeated once:
 /// envido, envido, real envido, falta envido is the longest sequence.
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
 pub struct Bets {
     plain: u8,
     real: bool,
@@ -32,9 +32,7 @@ impl Bets {
     }
 
     pub fn legal(self) -> impl Iterator<Item = Call> {
-        [Call::Envido, Call::Real, Call::Falta]
-            .into_iter()
-            .filter(move |&c| self.can(c))
+        [Call::Envido, Call::Real, Call::Falta].into_iter().filter(move |&c| self.can(c))
     }
 
     fn total_before_falta(&self) -> u8 {
