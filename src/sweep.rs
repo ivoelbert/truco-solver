@@ -203,6 +203,7 @@ fn solve<'a>(
 /// the directory. This lets several machines share the work, with [`update_equity`] once
 /// everyone's results are together.
 pub fn run_some(o: &Options, scores: &[[u8; 2]]) -> Result<bool, String> {
+    std::fs::create_dir_all(&o.dir).map_err(|e| e.to_string())?;
     let equity = Arc::new(load_equity(&o.dir)?);
     let start = Instant::now();
     let part = scores.len().div_ceil(o.threads).max(1);
