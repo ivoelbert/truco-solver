@@ -1,1 +1,1 @@
-$BIN/examples/doors $WORK 14-28 300 200 1e-3 900 0.5,0,1 | sed -u /above/d
+mkdir d; cp $WORK/equity.bin d/; $BIN/truco-solver sweep d --seconds 300 --minutes 50 --only "24-27 24-26 24-25 24-24 24-23 24-22 24-21"
