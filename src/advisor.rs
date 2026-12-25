@@ -726,9 +726,9 @@ impl<'a> Session<'a> {
             c.hands.iter().zip(&weights[q]).for_each(|((_, k), x)| w[*k as usize] += x);
             w
         });
-        let settings = Settings { own_above: 1e-4, own_megabytes: 250, ..Settings::default() };
         let weights = [&by_class[0][..], &by_class[1][..]];
-        let mut out = Solver::from_middle(self.shared, self.equity.clone(), &self.now, weights, settings);
+        let mut out =
+            Solver::from_middle(self.shared, self.equity.clone(), &self.now, weights, Settings::live());
         if let Some(((led, lo, _), values)) = door {
             out.protect(opponent, |k| {
                 let i = if led == NONE {

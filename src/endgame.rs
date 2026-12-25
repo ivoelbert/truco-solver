@@ -10,7 +10,6 @@
 //! Almost all of the solver's time is spent here. Everything is laid out so that the work
 //! is done by the vector arithmetic in [`crate::rows`].
 use crate::classes::{Classes, NONE, STRENGTHS};
-use crate::gate::Gate;
 use crate::rows::*;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -611,7 +610,9 @@ pub fn step(
                                 }
                             }
                             let to_you = &mut below[to[you] as usize - start..][..PAIRS * R];
-                            for ((to, seen), r) in to_you.as_chunks_mut::<R>().0.iter_mut().zip(rows(&t.seen)).zip(theirs) {
+                            for ((to, seen), r) in
+                                to_you.as_chunks_mut::<R>().0.iter_mut().zip(rows(&t.seen)).zip(theirs)
+                            {
                                 scale(to, seen, *r);
                             }
                             a += 1;
@@ -628,19 +629,23 @@ pub fn step(
                                     let [f, y] = [slot, 1 - slot].map(|s| t.cards[s][j] as usize);
                                     if slot == 0 || f != y {
                                         let (first, leads) = &g.boards[f];
-                                        to_me[y * width + first..][..leads.len()].copy_from_slice(&sent[leads.clone()]);
+                                        to_me[y * width + first..][..leads.len()]
+                                            .copy_from_slice(&sent[leads.clone()]);
                                     }
                                 }
                             }
                             let to_you = &mut below[to[you] as usize - start..][..R * width];
                             to_you.fill(0.0);
-                            for ((x, to), own) in to_you.chunks_exact_mut(width).enumerate().zip(rows(theirs)) {
+                            for ((x, to), own) in to_you.chunks_exact_mut(width).enumerate().zip(rows(theirs))
+                            {
                                 for (first, leads) in &g.boards {
                                     to[*first..][..leads.len()].copy_from_slice(&own[leads.clone()]);
                                 }
                                 // The reply was only possible if this is not that card.
                                 let (first, leads) = &g.boards[x];
-                                to[*first..][..leads.len()].iter_mut().for_each(|to| *to *= 1.0 - taken(x as u8));
+                                to[*first..][..leads.len()]
+                                    .iter_mut()
+                                    .for_each(|to| *to *= 1.0 - taken(x as u8));
                             }
                             a += 1;
                         }
@@ -744,7 +749,8 @@ pub fn step(
                                     let [f, y] = [slot, 1 - slot].map(|s| t.cards[s][j] as usize);
                                     product(mine, mass, &ends[f]);
                                     let (first, leads) = &g.boards[f];
-                                    mine[leads.clone()].copy_from_slice(&v_mine[y * width + first..][..leads.len()]);
+                                    mine[leads.clone()]
+                                        .copy_from_slice(&v_mine[y * width + first..][..leads.len()]);
                                 }
                             }
                             let sent = &mut w.sent[..2 * len];
@@ -838,7 +844,8 @@ impl Graph {
             let (row, same, kept, u) = (&row[x], &same[x], &kept[x], &ends[x]);
             let by = V::splat(taken);
             for i in 0..R / 8 {
-                let [row, same, kept, u, all] = [row, same, kept, u, &all].map(|x| V::from_array(lanes(x)[i]));
+                let [row, same, kept, u, all] =
+                    [row, same, kept, u, &all].map(|x| V::from_array(lanes(x)[i]));
                 let old = V::from_array(lanes(out)[i]);
                 lanes_mut(out)[i] = (old + u * by * (row - same * by) - (all - kept * by)).to_array();
             }
@@ -862,36 +869,22 @@ pub struct Endgame {
     work: Work,
     pub iterations: u32,
     pub slip: f32,
-    /// The player it protects against, and how.
-    gate: Option<(usize, Gate)>,
 }
 
 impl Endgame {
     pub fn new(graph: Arc<Graph>, pay: Payoff, reach: [Vec<f32>; 2]) -> Self {
         let zeros = vec![0.0; graph.floats];
         let regret = vec![0.0; 2 * graph.floats];
-        Endgame { graph, pay, reach, regret, average: zeros, work: Work::default(), iterations: 0, slip: 0.0, gate: None }
+        Endgame { graph, pay, reach, regret, average: zeros, work: Work::default(), iterations: 0, slip: 0.0 }
     }
 
     pub fn run(&mut self, iterations: u32) {
         for _ in 0..iterations {
             let average = (self.iterations as f32 / 100.0).powi(3);
             let mode = Mode::Predict { average, slip: self.slip };
-            if let Some((you, gate)) = &self.gate {
-                self.reach[*you].iter_mut().zip(gate.reach()).for_each(|(to, r)| *to = r);
-            }
-            let v = self.pass(mode);
-            if let Some((you, gate)) = &mut self.gate {
-                gate.learn(v[*you].iter().copied());
-            }
+            self.pass(mode);
             self.iterations += 1;
         }
-    }
-
-    /// Looks for a strategy against which no hand of this player does better than `old`, in
-    /// the units of `pass`.
-    pub fn protect(&mut self, against: usize, old: Vec<f32>) {
-        self.gate = Some((against, Gate::new(&self.reach[against], old)));
     }
 
     pub fn pass(&mut self, mode: Mode) -> [[f32; PAIRS]; 2] {

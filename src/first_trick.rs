@@ -19,6 +19,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
+mod check;
+
 /// First score of each group of declared envido scores. Large pots are rare, so they
 /// make do with fewer groups.
 fn buckets(pot: u8) -> &'static [u8] {
@@ -256,34 +258,22 @@ impl Shared {
     }
 }
 
-/// Every pair of declared scores in the same groups.
-fn exact_scores(p: &Public) -> Vec<Public> {
-    let Envido::Accepted { .. } = p.envido else { return vec![*p] };
-    let mut out = vec![];
-    let scores = (0..=7).chain(20..=33);
-    for m in scores.clone() {
-        for s in scores.clone().filter(|&s| s > m).chain([NO_SCORE]) {
-            let mut q = *p;
-            if let Envido::Accepted { mano, pie, .. } = &mut q.envido {
-                (*mano, *pie) = (m, s);
-            }
-            if canonical(&q) == *p {
-                out.push(q);
-            }
-        }
-    }
-    out
-}
-
 /// How much match equity a hand of one point moves.
 fn swing(equity: &Equity, score: [u8; 2]) -> f32 {
     let p = Public::new(score);
     (p.payoff(equity, 0) - p.payoff(equity, 1)).max(1e-6)
 }
 
+fn knob(name: &str, default: f32) -> f32 {
+    std::env::var(name).map_or(default, |s| s.parse().unwrap())
+}
+
 /// Later iterations are closer to the solution, so they count for more.
 fn average_weight(iteration: u32) -> f32 {
-    (iteration as f32 / 100.0).powi(3)
+    {
+        static P: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+        (iteration as f32 / 100.0).powf(*P.get_or_init(|| knob("POWER", 3.0)))
+    }
 }
 
 fn add(out: &mut [f32], x: &[f32]) {
@@ -460,21 +450,26 @@ pub struct Settings {
     pub slip: f32,
     /// Tell apart every declared envido score. Only for solving one that is known.
     pub exact: bool,
-    pub ceiling: f32,
+}
+
+impl Settings {
+    /// For solving part of a hand while somebody waits.
+    pub fn live() -> Self {
+        Settings { own_above: 1e-4, own_megabytes: 250, ..Settings::default() }
+    }
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            refresh: 1e-4,
-            branch: 3e-5,
-            curiosity: 0.1,
+            refresh: knob("REFRESH", 1e-4),
+            branch: knob("BRANCH", 3e-5),
+            curiosity: knob("CURIOSITY", 0.1),
             own_above: 1e-5,
             own_megabytes: 400,
             threads: 1,
-            slip: 0.002,
+            slip: knob("SLIP", 0.002),
             exact: false,
-            ceiling: 0.5,
         }
     }
 }
@@ -521,7 +516,6 @@ pub struct Solver<'a> {
     average_total: f32,
     /// Values of every action, by node, noted during a pass when wanted.
     noted: Option<HashMap<u32, Vec<f32>>>,
-    stored_only: bool,
 }
 
 /// Branches that see less play than this say nothing about what hands are worth.
@@ -545,13 +539,6 @@ pub struct Worth {
     pub chance: [f32; 2],
 }
 
-/// Ways to solve an endgame again in the middle of a hand.
-#[derive(Clone, Copy, Debug)]
-pub enum Resolve {
-    Plain(f32),
-    Safe,
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Pass {
     Learn {
@@ -563,6 +550,8 @@ enum Pass {
     Best(usize),
     /// The same, but only until the envido is settled.
     BestEarly(usize),
+    /// The same, taking the values of everything after that as they are.
+    BestStored(usize),
 }
 
 impl<'a> Solver<'a> {
@@ -643,7 +632,6 @@ impl<'a> Solver<'a> {
             own_bytes: 0,
             average_total: 0.0,
             noted: None,
-            stored_only: false,
         };
         s.build(&p, start.hands, start.relation);
         let (mut offset, mut at) = (0, 0);
@@ -661,39 +649,6 @@ impl<'a> Solver<'a> {
         s.reach = vec![0.0; at];
         s.value = vec![0.0; at];
         s
-    }
-
-    /// How concentrated play is: endgames covering each share of the total.
-    pub fn concentration(&self) -> Vec<(f32, usize)> {
-        let mut m: Vec<f32> = self.leaves.iter().map(|l| l.weight).collect();
-        m.sort_by(|a, b| b.total_cmp(a));
-        let total: f32 = m.iter().sum();
-        [0.5, 0.8, 0.9, 0.95, 0.98, 0.99, 0.999]
-            .map(|q| {
-                let mut acc = 0.0;
-                let n = m
-                    .iter()
-                    .take_while(|x| {
-                        acc += **x;
-                        acc < q * total
-                    })
-                    .count();
-                (q, n)
-            })
-            .to_vec()
-    }
-
-    pub fn describe(&self) -> String {
-        let live = self.leaves.iter().filter(|l| l.visits > 0).count();
-        format!(
-            "{} nodes, {} MB; {} endgames, {live} seen, sharing {} tables, {} MB, {} refreshes",
-            self.nodes.len(),
-            ((self.regret.len() + self.reach.len()) * 8) >> 20,
-            self.leaves.len(),
-            self.memory.tables.len(),
-            self.memory.megabytes(),
-            self.refreshes
-        )
     }
 
     fn end(&self, mano_equity: f32) -> Next {
@@ -1181,7 +1136,7 @@ impl<'a> Solver<'a> {
         // Regrets are in match equity. A point can be worth many times less at the new
         // score, and unscaled regrets would then take forever to overcome.
         // Shrinking them further lets what is learned here take over sooner.
-        let shrink = 0.3 * swing(&equity, score) / swing(&old.equity, old.score);
+        let shrink = knob("SHRINK", 0.3) * swing(&equity, score) / swing(&old.equity, old.score);
         old.scale_regrets(shrink);
         (old.reach, old.value, old.noted) = (vec![], vec![], None);
         let learned = Spill::new([
@@ -1192,7 +1147,7 @@ impl<'a> Solver<'a> {
         let memory = std::mem::take(&mut old.memory);
         let mut s = Solver::new(old.shared, equity, score, settings, memory);
         s.forget_unused();
-        let weight = (0..planned).map(average_weight).sum::<f32>() * trust;
+        let weight = (0..planned).map(average_weight).sum::<f32>() * knob("TRUST", trust);
         s.adopt(old, learned.expect("room for a temporary file"), weight);
         s
     }
@@ -1440,15 +1395,20 @@ impl<'a> Solver<'a> {
         let noted = self.noted.take();
         let played: Vec<[Vec<f32>; 2]> = doors
             .iter()
-            .map(|door| if let Next::Node(id) = door { [0, 1].map(|p| self.node_worth(*id, p)) } else { Default::default() })
+            .map(|door| {
+                if let Next::Node(id) = door {
+                    [0, 1].map(|p| self.node_worth(*id, p))
+                } else {
+                    Default::default()
+                }
+            })
             .collect();
         let best = [0, 1].map(|p| {
             let gain = self.up(Pass::Best(p))[p];
-            let ceiling = self.settings.ceiling;
             for ((door, to), played) in doors.iter().zip(&mut worth).zip(&played) {
                 if let Next::Node(id) = door {
                     to.values[p] = self.node_worth(*id, p);
-                    to.values[p].iter_mut().zip(&played[p]).for_each(|(b, own)| *b = own + ceiling * (*b - own));
+                    to.values[p].iter_mut().zip(&played[p]).for_each(|(b, own)| *b = (*b + own) / 2.0);
                     let n = &self.nodes[*id as usize];
                     to.chance[p] = self.reach[n.reach[1 - p]..][..n.hands[1 - p].len()].iter().sum();
                 }
@@ -1504,7 +1464,12 @@ impl<'a> Solver<'a> {
             Next::Node(id) => {
                 let n = &self.nodes[id as usize];
                 let public = self.publics[id as usize];
-                return Worth { public, hands: n.hands.map(|h| (h.led, h.lo, h.hi)), values: Default::default(), chance: [0.0; 2] };
+                return Worth {
+                    public,
+                    hands: n.hands.map(|h| (h.led, h.lo, h.hi)),
+                    values: Default::default(),
+                    chance: [0.0; 2],
+                };
             }
             _ => unreachable!(),
         };
@@ -1568,256 +1533,6 @@ impl<'a> Solver<'a> {
         self.gate = Some((against, Gate::new(&range, old), range));
     }
 
-    /// Solves every endgame on its own, exactly, for the ranges that the average
-    /// strategy brings to it. This is what the app does for the one it is asked about.
-    pub fn polish(&mut self, iterations: u32) {
-        std::mem::swap(&mut self.regret, &mut self.average);
-        self.down(true);
-        std::mem::swap(&mut self.regret, &mut self.average);
-        for l in &mut self.leaves {
-            l.reach.iter_mut().for_each(|r| r.resize(PAIRS, 0.0));
-            let sums = [0, 1].map(|p| l.reach[p].iter().sum::<f32>());
-            let order = [l.leader, 1 - l.leader];
-            // A trace of every hand, so that nothing is left undefined.
-            let unit = order.map(|p| {
-                let total = sums[p].max(1e-12);
-                l.reach[p].iter().map(|x| x / total + 1e-5).collect::<Vec<_>>()
-            });
-            // Endgames that hardly ever happen need less care.
-            let often = (sums[0] * sums[1]) as f64 > 1e-7;
-            let mut e = endgame::Endgame::new(l.graph.clone(), l.pay, unit);
-            e.run(if often { iterations } else { iterations / 5 });
-            let v = e.pass(endgame::Mode::Average);
-            for (i, p) in order.into_iter().enumerate() {
-                l.value[p] = v[i].to_vec();
-            }
-            l.average = e.average;
-        }
-    }
-
-    /// What a perfect opponent gains over the whole hand if every endgame is solved again
-    /// on its own, as the app does.
-    pub fn resolved_gap(&mut self, how: Resolve, iterations: u32) -> f64 {
-        self.measure(if self.settings.exact { 0 } else { 20 });
-        std::mem::swap(&mut self.regret, &mut self.average);
-        self.down(true);
-        let part = self.leaves.len().div_ceil(self.settings.threads);
-        std::thread::scope(|s| {
-            for leaves in self.leaves.chunks_mut(part) {
-                s.spawn(move || {
-                    for l in leaves {
-                        l.reach.iter_mut().for_each(|r| r.resize(PAIRS, 0.0));
-                        let sums = [0, 1].map(|p| l.reach[p].iter().sum::<f32>());
-                        let order = [l.leader, 1 - l.leader];
-                        let unit = order.map(|p| {
-                            let r = l.reach[p].iter();
-                            let bit = if sums[p] > 0.0 { 1e-6 } else { 1.0 };
-                            r.map(|x| x / sums[p].max(1e-20) + bit).collect::<Vec<_>>()
-                        });
-                        let old = order.map(|p| if l.value[p].is_empty() { vec![0.0; PAIRS] } else { l.value[p].clone() });
-                        for (side, p) in order.into_iter().enumerate() {
-                            // Best responses need nothing but the other one's strategy.
-                            let mut reach = unit.clone();
-                            let mean = 1.0 / PAIRS as f32;
-                            let mut e = match how {
-                                Resolve::Plain(doubt) => {
-                                    reach[side].iter_mut().for_each(|r| *r += doubt * mean);
-                                    endgame::Endgame::new(l.graph.clone(), l.pay, reach)
-                                }
-                                Resolve::Safe => {
-                                    let mut e = endgame::Endgame::new(l.graph.clone(), l.pay, reach);
-                                    e.protect(side, old[side].clone());
-                                    e
-                                }
-                            };
-                            e.run(iterations);
-                            l.value[p] = e.pass(Mode::Best(side))[side].to_vec();
-                        }
-                    }
-                });
-            }
-        });
-        self.leaves.iter_mut().for_each(|l| l.reach = Default::default());
-        let best = [0, 1].map(|p| self.up(Pass::Best(p))[p]);
-        std::mem::swap(&mut self.regret, &mut self.average);
-        (best[0] + best[1]) as f64 / 2.0
-    }
-
-    /// What the hands of a player get at the start against the average strategy, if they
-    /// answer perfectly: `(value, chance to meet)` by hand.
-    pub fn best_answer(&mut self, p: usize, late: Option<Resolve>) -> Vec<(f32, f32)> {
-        if let Some(how) = late {
-            self.resolved_gap(how, 150);
-        } else {
-            self.measure(0);
-        }
-        std::mem::swap(&mut self.regret, &mut self.average);
-        self.up(Pass::Best(p));
-        std::mem::swap(&mut self.regret, &mut self.average);
-        let n = self.nodes.last().unwrap();
-        let mut met = vec![0.0; n.hands[p].len()];
-        self.shared.mass(p, n.hands[p], n.hands[1 - p], n.rel, &self.prior[1 - p], &mut met);
-        let center = self.center_for(p);
-        let values = &self.value[n.reach[p]..];
-        values.iter().zip(met).map(|(v, m)| (v + center * m, m)).collect()
-    }
-
-    /// What a perfect opponent gains over the whole hand if the first trick is solved again
-    /// once the envido is settled, as the app does: `(before, after, doors solved)`.
-    /// Doors that see less than `rare` of the play keep their stored values.
-    pub fn door_gap(&mut self, iterations: u32, safe: bool, late: Option<Resolve>, rare: f32, limit: f64, ceiling: f32) -> (f64, f64, usize) {
-        self.settings.ceiling = ceiling;
-        self.measure(20);
-        std::mem::swap(&mut self.regret, &mut self.average);
-        let own: f32 = self.up(Pass::Follow).iter().sum();
-        let classes = self.shared.classes.len();
-        let mut jobs = vec![];
-        for (door, worth) in self.doors().iter().zip(&self.worth) {
-            let &Next::Node(id) = door else { continue };
-            let n = &self.nodes[id as usize];
-            let mut weights = Arc::new([vec![0.0f32; classes], vec![0.0f32; classes]]);
-            let mut sums = [0.0; 2];
-            for p in 0..2 {
-                let reach = &self.reach[n.reach[p]..][..n.hands[p].len()];
-                for (&(k, ..), r) in self.shared.slice(n.hands[p]).iter().zip(reach) {
-                    Arc::get_mut(&mut weights).unwrap()[p][k as usize] = *r;
-                    sums[p] += r;
-                }
-            }
-            for p in 0..2 {
-                if worth.values[p].is_empty() || sums[1 - p] < rare {
-                    continue;
-                }
-                let mut by_class = vec![0.0; classes];
-                for (&(k, ..), v) in self.shared.slice(n.hands[p]).iter().zip(&worth.values[p]) {
-                    by_class[k as usize] = *v;
-                }
-                let by_class = Arc::new(by_class);
-                for public in exact_scores(&worth.public) {
-                    jobs.push((id, p, public, weights.clone(), sums[1 - p], by_class.clone()));
-                }
-            }
-        }
-        jobs.sort_by(|a, b| b.4.total_cmp(&a.4));
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let found = std::sync::Mutex::new(vec![]);
-        let clock = std::time::Instant::now();
-        let equity = self.equity.clone();
-        std::thread::scope(|s| {
-            for _ in 0..self.settings.threads {
-                s.spawn(|| {
-                    let shared = Shared::new();
-                    loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some((id, p, public, weights, _, worth)) = jobs.get(i) else { break };
-                        if clock.elapsed().as_secs_f64() > limit {
-                            break;
-                        }
-                        let set = Settings { own_above: 1e-4, own_megabytes: 250, ..Settings::default() };
-                        let (hands, _) = shared.hands_at(public);
-                        if hands.iter().any(|h| h.len() == 0) {
-                            continue;
-                        }
-                        let total: f32 = shared.slice(hands[1 - p]).iter().map(|&(k, ..)| weights[1 - p][k as usize]).sum();
-                        if total < rare / 10.0 {
-                            // Too rare to matter: count it as play goes on.
-                            continue;
-                        }
-                        // Hands that never get here still need an answer.
-                        let mut some = [weights[0].clone(), weights[1].clone()];
-                        let theirs: f32 = shared.slice(hands[*p]).iter().map(|&(k, ..)| weights[*p][k as usize]).sum();
-                        if theirs <= 0.0 {
-                            some[*p] = shared.classes.prob.clone();
-                        }
-                        let mut m = Solver::from_middle(&shared, equity.clone(), public, [&some[0], &some[1]], set);
-                        if safe {
-                            m.protect(*p, |k| worth[k as usize]);
-                        }
-                        m.run(iterations);
-                        let best = m.best_answer(*p, late);
-                        let list = shared.slice(hands[*p]).iter().map(|&(k, ..)| k);
-                        let best: Vec<_> = list.zip(best).map(|(k, (v, m))| (k, v * total, m * total)).collect();
-                        found.lock().unwrap().push((*id, *p, best));
-                    }
-                });
-            }
-        });
-        let before = [0, 1].map(|p| {
-            self.up(Pass::Best(p));
-            self.up_from(Pass::BestEarly(p), &HashMap::new())[p]
-        });
-        let mut after = [[0.0; 2]; 3];
-        for (which, after) in after.iter_mut().enumerate() {
-        *after = [0, 1].map(|p| {
-            self.up(Pass::Best(p));
-            let center = self.center_for(p);
-            let mut sums: HashMap<u32, HashMap<u16, (f32, f32)>> = HashMap::new();
-            for (id, _, best) in found.lock().unwrap().iter().filter(|f| f.1 == p) {
-                let accepted = matches!(self.publics[*id as usize].envido, Envido::Accepted { .. });
-                if which == 1 && accepted || which == 2 && !accepted {
-                    continue;
-                }
-                let to = sums.entry(*id).or_default();
-                for &(k, v, m) in best {
-                    let to = to.entry(k).or_default();
-                    to.0 += v;
-                    to.1 += m;
-                }
-            }
-            let mut fixed = HashMap::new();
-            for (id, by_class) in sums {
-                let n = &self.nodes[id as usize];
-                let theirs = &self.reach[n.reach[1 - p]..][..n.hands[1 - p].len()];
-                let mut met = vec![0.0; n.hands[p].len()];
-                self.shared.mass(p, n.hands[p], n.hands[1 - p], n.rel, theirs, &mut met);
-                let old = &self.value[n.reach[p]..];
-                let hands = self.shared.slice(n.hands[p]).iter().zip(met).zip(old);
-                // Rare scores that were skipped are worth what the hand is on average.
-                let new = hands.map(|((&(k, ..), met), old)| {
-                    let (v, m) = by_class.get(&k).copied().unwrap_or_default();
-                    v - center * m + old * (1.0 - m / met.max(1e-20)).max(0.0)
-                });
-                fixed.insert(id, new.collect::<Vec<f32>>());
-            }
-            for (id, v) in &fixed {
-                let at = self.nodes[*id as usize].reach[p];
-                self.value[at..][..v.len()].copy_from_slice(v);
-            }
-            self.up_from(Pass::BestEarly(p), &fixed)[p]
-        });
-        }
-        std::mem::swap(&mut self.regret, &mut self.average);
-        let gain = |x: [f32; 2]| (x[0] + x[1] - own) as f64 / 2.0;
-        let done = next.into_inner().min(jobs.len());
-        println!("  {done} of {} situations solved; the next is reached {:?}", jobs.len(), jobs.get(done).map(|j| j.4));
-        let point = self.point() as f64;
-        println!("  refused only {:.4}, accepted only {:.4}", gain(after[1]) / point, gain(after[2]) / point);
-        (gain(before), gain(after[0]), done)
-    }
-
-    /// Like `up` over the stored part only, leaving the values of all other nodes alone.
-    fn up_from(&mut self, pass: Pass, _fixed: &HashMap<u32, Vec<f32>>) -> [f32; 2] {
-        self.stored_only = true;
-        let out = self.up(pass);
-        self.stored_only = false;
-        out
-    }
-
-    /// The gap over the first trick, taking the values of polished endgames as they are:
-    /// `(gain of a perfect opponent, mano's match equity, gain before the envido is settled)`.
-    pub fn polished_gap(&mut self) -> (f64, f64, f64) {
-        std::mem::swap(&mut self.regret, &mut self.average);
-        self.down(true);
-        self.leaves.iter_mut().for_each(|l| l.reach = Default::default());
-        let own = self.up(Pass::Follow);
-        let best = [0, 1].map(|p| self.up(Pass::Best(p))[p]);
-        let early = [0, 1].map(|p| self.up(Pass::BestEarly(p))[p]);
-        std::mem::swap(&mut self.regret, &mut self.average);
-        let gain = (best[0] + best[1] - own[0] - own[1]) as f64 / 2.0;
-        let early = (early[0] + early[1] - own[0] - own[1]) as f64 / 2.0;
-        (gain, self.center as f64 + (own[0] - own[1]) as f64 / 2.0, early)
-    }
-
     fn up(&mut self, pass: Pass) -> [f32; 2] {
         let sh = self.shared;
         let mut sigma = vec![];
@@ -1850,7 +1565,7 @@ impl<'a> Solver<'a> {
             }
             next_id += 1;
             let n = &self.nodes[id];
-            if self.stored_only && !n.early {
+            if matches!(pass, Pass::BestStored(_)) && !n.early {
                 continue;
             }
             let me = n.actor as usize;
@@ -1994,7 +1709,9 @@ impl<'a> Solver<'a> {
             let value = &mut self.value[n.reach[me]..][..len];
             let list = sh.slice(n.hands[me]);
             let ok = |a: usize, i: usize| a == 0 || a >= n.cards || sh.slot_ok[a][list[i].0 as usize];
-            if pass == Pass::Best(me) || n.early && pass == Pass::BestEarly(me) {
+            if pass == Pass::Best(me)
+                || n.early && matches!(pass, Pass::BestEarly(p) | Pass::BestStored(p) if p == me)
+            {
                 value.fill(f32::NEG_INFINITY);
                 for a in 0..k {
                     for i in (0..len).filter(|&i| ok(a, i)) {

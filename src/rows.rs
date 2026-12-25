@@ -74,7 +74,8 @@ pub fn normalize<const K: usize>(from: &[f32], out: &mut [f32], slip: f32, even:
         let scale = some.select(keep / some.select(total, V::ONE), V::ZERO);
         let extra = some.select(slip, V::ONE);
         for a in 0..K {
-            out[a * n + i] = (V::from_array(from[a * n + i]) * scale + V::from_array(even[a][i]) * extra).to_array();
+            out[a * n + i] =
+                (V::from_array(from[a * n + i]) * scale + V::from_array(even[a][i]) * extra).to_array();
         }
     }
 }

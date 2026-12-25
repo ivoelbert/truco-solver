@@ -175,35 +175,31 @@ pub extern "C" fn preview() -> u32 {
 }
 
 fn describe(s: &Session, answer: &Answer) -> String {
-        let one = |m: &Move, p: f32, cost: f32| {
-            let (kind, cards) = match m {
-                Move::Card(c) => {
-                    ("card", c.iter().map(|c| quote(&c.to_string())).collect::<Vec<_>>().join(","))
-                }
-                Move::Envido => ("envido", String::new()),
-                Move::Real => ("real", String::new()),
-                Move::Falta => ("falta", String::new()),
-                Move::Truco => ("truco", String::new()),
-                Move::Quiero => ("quiero", String::new()),
-                Move::NoQuiero => ("no", String::new()),
-            };
-            format!("{{\"move\":\"{kind}\",\"cards\":[{cards}],\"p\":{p:.4},\"cost\":{cost:.5}}}")
+    let one = |m: &Move, p: f32, cost: f32| {
+        let (kind, cards) = match m {
+            Move::Card(c) => ("card", c.iter().map(|c| quote(&c.to_string())).collect::<Vec<_>>().join(",")),
+            Move::Envido => ("envido", String::new()),
+            Move::Real => ("real", String::new()),
+            Move::Falta => ("falta", String::new()),
+            Move::Truco => ("truco", String::new()),
+            Move::Quiero => ("quiero", String::new()),
+            Move::NoQuiero => ("no", String::new()),
         };
-        let (kind, moves) = match answer {
-            Answer::Moves(m) => {
-                ("moves", m.iter().map(|(m, p, c)| one(m, *p, *c)).collect::<Vec<_>>().join(","))
-            }
-            Answer::TheirTurn => ("theirs", String::new()),
-            Answer::Over => ("over", String::new()),
-            Answer::Unknown => ("unknown", String::new()),
-        };
-        let (holds, envido) = s.opponent();
-        let holds: Vec<String> = holds.iter().map(|h| format!("{h:.4}")).collect();
-        format!(
-            "{{\"kind\":\"{kind}\",\"moves\":[{moves}],\"live\":{},\"holds\":[{}],\"envido\":{envido:.2}}}",
-            s.solved_live(),
-            holds.join(",")
-        )
+        format!("{{\"move\":\"{kind}\",\"cards\":[{cards}],\"p\":{p:.4},\"cost\":{cost:.5}}}")
+    };
+    let (kind, moves) = match answer {
+        Answer::Moves(m) => ("moves", m.iter().map(|(m, p, c)| one(m, *p, *c)).collect::<Vec<_>>().join(",")),
+        Answer::TheirTurn => ("theirs", String::new()),
+        Answer::Over => ("over", String::new()),
+        Answer::Unknown => ("unknown", String::new()),
+    };
+    let (holds, envido) = s.opponent();
+    let holds: Vec<String> = holds.iter().map(|h| format!("{h:.4}")).collect();
+    format!(
+        "{{\"kind\":\"{kind}\",\"moves\":[{moves}],\"live\":{},\"holds\":[{}],\"envido\":{envido:.2}}}",
+        s.solved_live(),
+        holds.join(",")
+    )
 }
 
 #[no_mangle]
