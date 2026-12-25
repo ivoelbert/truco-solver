@@ -1,1 +1,3 @@
-$BIN/examples/doors $WORK 14-28 300 100,400,800 1e-3 1200 0.5 | sed -u /above/d
+c() { echo "== $*"; rm -rf d; mkdir d; cp $WORK/equity.bin d/; env "$@" $BIN/truco-solver sweep d --seconds 267 --only "${CHAIN:-12-16 12-15 12-14}" | sed -u /solved$/d; }
+c CURIOSITY=0.03
+c CURIOSITY=0.3
