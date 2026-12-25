@@ -50,7 +50,11 @@ fn main() {
                 let start = std::time::Instant::now();
                 let mut s = Session::new(&shared, equity.clone(), &book, q.clone(), 0.05).unwrap();
                 while s.work() < 1.0 {}
-                slowest = slowest.max(start.elapsed().as_secs_f64());
+                let took = start.elapsed().as_secs_f64();
+                if took > slowest.max(3.0) {
+                    println!("{took:.0} s: {q:?}");
+                }
+                slowest = slowest.max(took);
                 let fine = match s.answer().unwrap() {
                     Answer::Moves(m) => {
                         (m.iter().map(|m| m.1).sum::<f32>() - 1.0).abs() < 1e-3

@@ -101,6 +101,9 @@ fn main() {
         };
         let v = r.from(now, me, &deal[me], [&cards[..1], &cards[1..]], theirs);
         gains.push((v.best - v.own) / point);
+        if dealt % 10 == 0 {
+            eprintln!("{dealt}: {:.4}", gains.iter().sum::<f64>() / gains.len() as f64);
+        }
     }
     let n = gains.len() as f64;
     let mean = gains.iter().sum::<f64>() / n;
