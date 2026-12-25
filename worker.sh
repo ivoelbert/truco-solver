@@ -25,7 +25,7 @@ end=$((SECONDS + 50*60))
 # One process per half, so that running out of memory in one does not stop the other.
 for h in x y; do (
   while todo=$(missing $h); [ -n "$todo" ] && (( (left = (end - SECONDS) / 60) > 3 )); do
-    OMP=1 taskset -c $([ $h = x ] && echo 0 || echo 1) $bin sweep data --seconds 120 --minutes $left --only "$(echo $todo)" >> log-$h.txt 2>&1 || echo restarted >> log-$h.txt
+    taskset -c $([ $h = x ] && echo 0 || echo 1) $bin sweep data --seconds 120 --minutes $left --only "$(echo $todo)" >> log-$h.txt 2>&1 || echo restarted >> log-$h.txt
   done ) &
 done
 wait
