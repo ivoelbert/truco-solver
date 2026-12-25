@@ -191,6 +191,8 @@ pub struct Session<'a> {
     cards: Vec<Card>,
     stage: Stage<'a>,
     effort: f32,
+    /// How much of a chance hands keep that would not have played like this.
+    doubt: f32,
     answer: Option<Answer>,
 }
 
@@ -240,6 +242,7 @@ impl<'a> Session<'a> {
             cards,
             stage: Stage::Replay,
             effort,
+            doubt: 0.03,
             answer: None,
             question,
         };
@@ -414,6 +417,31 @@ impl<'a> Session<'a> {
         }
     }
 
+    /// Carries on with what happened next, keeping what has been solved so far.
+    pub fn follow(&mut self, events: &[Event]) {
+        self.question.events.extend(events);
+        self.answer = None;
+    }
+
+    /// Takes the players at their word: hands that would not have played like this are
+    /// ruled out. For measuring, not for advice.
+    pub fn trust_completely(&mut self) {
+        self.doubt = 0.0;
+    }
+
+    /// Solves tricks two and three once the first is over, whoever is to act.
+    pub fn solve_endgame(&mut self) {
+        assert!(self.now.trick == 1 && self.next == self.question.events.len());
+        let mut late = self.late();
+        late.end.run((LATE as f32 * self.effort) as u32);
+        self.stage = Stage::Late(Box::new(late));
+    }
+
+    /// The table as it is now, and how likely each real hand is for a player.
+    pub fn situation(&self, player: usize) -> (&Public, &[f32]) {
+        (&self.now, &self.weights[player])
+    }
+
     pub fn answer(&self) -> Option<&Answer> {
         self.answer.as_ref()
     }
@@ -559,7 +587,7 @@ impl<'a> Session<'a> {
         let w = &mut self.weights[me];
         let total: f32 = w.iter().sum();
         let usual = w.iter().zip(&chance).map(|(w, c)| w * c).sum::<f32>() / total;
-        let floor = 0.03 * usual + 1e-5;
+        let floor = self.doubt * (usual + 3e-4);
         w.iter_mut().zip(&chance).for_each(|(w, c)| *w *= c + floor);
         let top = w.iter().copied().fold(0.0, f32::max);
         w.iter_mut().for_each(|w| *w /= top);
@@ -735,6 +763,12 @@ impl<'a> Session<'a> {
             (0..STRENGTHS).filter(|s| mask >> s & 1 == 1).for_each(|s| out[s] += w);
         }
         (out.map(|x| x / total), envido / total)
+    }
+}
+
+impl crate::response::Strategy for Session<'_> {
+    fn strategy(&self, p: &Public, h: &Holding, out: &mut [f32; 8]) {
+        Session::strategy(self, p, h, out);
     }
 }
 

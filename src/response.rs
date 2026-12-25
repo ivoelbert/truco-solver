@@ -78,6 +78,37 @@ impl<S: Strategy> Responder<'_, S> {
         self.walk(&Public::new(score), me, &mine, &others)
     }
 
+    /// Values from the middle of a hand, given how likely each real hand of the opponent
+    /// is and which cards each player has played.
+    pub fn from(&self, p: &Public, me: usize, hand: &Hand, played: [&[Card]; 2], theirs: &[f32]) -> Values {
+        let c = self.classes;
+        let left = |hand: &Hand, played: &[Card]| {
+            let mut cards = Self::sorted(hand);
+            let mut holding = Holding::new(c, c.class_of(hand));
+            for x in played {
+                let slot = cards.iter().position(|y| y == x).expect("a card from this hand");
+                cards[slot..].rotate_left(1);
+                holding = holding.without(slot);
+            }
+            (cards, holding)
+        };
+        let gone = played[1 - me];
+        let fits = |h: &Hand| crate::cards::disjoint(h, hand) && gone.iter().all(|x| h.contains(x));
+        let others: Vec<Other> = c
+            .hands
+            .iter()
+            .zip(theirs)
+            .filter(|((h, _), &w)| w > 0.0 && fits(h))
+            .map(|((h, _), &weight)| {
+                let (cards, holding) = left(h, gone);
+                Other { weight, holding, cards }
+            })
+            .collect();
+        let total: f64 = others.iter().map(|o| o.weight as f64).sum();
+        let v = self.walk(p, me, &left(hand, played[me]).1, &others);
+        Values { best: v.best / total, own: v.own / total }
+    }
+
     fn end(&self, me: usize, mano_equity: f32, others: &[Other]) -> Values {
         let w: f64 = others.iter().map(|o| o.weight as f64).sum();
         let v = w * if me == 0 { mano_equity } else { 1.0 - mano_equity } as f64;
