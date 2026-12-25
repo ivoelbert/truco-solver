@@ -4,7 +4,6 @@ const SUIT = { e: 'de espada', b: 'de basto', o: 'de oro', c: 'de copa' };
 const NUMBERS = [1, 2, 3, 4, 5, 6, 7, 10, 11, 12];
 const STRENGTHS = ['4', '5', '6', '7 copa/basto', '10', '11', '12', '1 copa/oro', '2', '3', '7 de oro', '7 de espada', '1 de basto', '1 de espada'];
 const RAISES = ['', 'Truco', 'Retruco', 'Vale cuatro'];
-const GRID = [0, 3, 6, 9, 12, 15, 18, 20];
 
 const state = { score: [0, 0], seat: 0, hand: [], events: [] };
 let view = null, turn = 0;
@@ -29,12 +28,6 @@ const send = (kind, extra, progress) => new Promise(done => {
 
 const seats = () => (state.seat === 0 ? state.score : [state.score[1], state.score[0]]);
 const question = () => [...seats(), state.seat, state.hand.join(' '), state.events.join(' ')].join('|');
-/** The solved score that stands in for this one until the envido is settled. */
-function nearest([m, p]) {
-  const near = s => s > 20 ? s : GRID.reduce((a, b) => (Math.abs(b - s) < Math.abs(a - s) ? b : a));
-  return [near(m), near(p)];
-}
-
 // ---- Cards
 
 const numberOf = c => +c.slice(0, -1);
@@ -194,8 +187,7 @@ const percent = p => (p <= 0 ? '0%' : p < 0.005 ? '<1%' : p > 0.995 && p < 1 ? '
 
 async function drawAdvice(panel, now) {
   panel.innerHTML = '<h2>Your move</h2><progress max="1" value="0" aria-label="Solving"></progress>';
-  const near = nearest(seats());
-  const r = await send('ask', { question: question(), name: near.join('-') }, p => {
+  const r = await send('ask', { question: question(), name: seats().join('-') }, p => {
     if (now === turn) panel.querySelector('progress').value = p;
   });
   if (now !== turn) return;
@@ -210,12 +202,9 @@ async function drawAdvice(panel, now) {
       <span class="name">${name}</span><span class="bar"><i style="width:${m.p * 100}%"></i></span>
       <span class="pct">${percent(m.p)}</span><span class="cost">${cost}</span></button>`;
   }).join('');
-  const exact = near.join() === seats().join();
-  const shown = state.seat === 0 ? near : [near[1], near[0]];
   panel.innerHTML = `<h2>Your move</h2><p class="hint">${r.kind === 'unknown' ? 'The solution does not cover this unusual situation.' : 'Pick what you did to continue.'}</p>
     <div class="moves">${rows}</div>
     ${other.length ? `<div class="calls">${other.map(c => `<button type="button" data-call="${c}">${callName(c)}</button>`).join('')}</div><p class="note">Allowed, but never better than the moves above.</p>` : ''}
-    ${!exact && !r.live ? `<p class="note">Based on ${shown[0]}–${shown[1]}, the closest solved score.</p>` : ''}
     <details><summary>What your opponent may have</summary>
       <p>Average envido ${r.envido.toFixed(0)}. Chance of still holding each card:</p>
       <div class="holds">${r.holds.map((h, i) => `<div><span>${STRENGTHS[i]}</span><span>${percent(h)}</span></div>`).reverse().join('')}</div>

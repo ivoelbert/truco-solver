@@ -93,9 +93,6 @@ Differences between moves under 0.3% of match-winning chance are within the erro
 
 ## Simplifications
 
-- Up to 20 points, only scores of 0, 3, 6, 9, 12, 15, 18 and 20 are solved. For others,
-  decisions before the envido is settled come from the closest one. Everything after that
-  is solved for the real score.
 - Until the first trick ends, declared envido scores are remembered in groups (20 to 25,
   26 to 28 and so on) and suits affect the odds on average. The advisor itself uses the
   exact declared scores and cards to work out what the opponent may have.
