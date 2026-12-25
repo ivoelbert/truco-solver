@@ -10,6 +10,8 @@ use crate::classes::{Classes, NONE, STRENGTHS};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+pub mod real;
+
 pub const L: usize = 0;
 pub const F: usize = 1;
 pub const PAIRS: usize = 101;

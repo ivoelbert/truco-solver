@@ -53,8 +53,9 @@ Three things bring that down without giving up on real hands or real bets:
 
 1. **Equivalent hands.** Only the strengths of your cards and your envido matter, so the
    9,880 possible hands fall into 1,476 classes. All of them are solved at once.
-2. **Tricks two and three are solved exactly**, on the spot, from the hands that each
-   player can still have given everything they did. This takes a fraction of a second.
+2. **Tricks two and three are solved on the spot with the real cards**, suits included,
+   from the hands that each player can still have given everything they did. This takes a
+   few seconds.
 3. **Decisions until the envido is settled are solved in advance** for each match score,
    with the endgames that follow included in the solution.
 
@@ -67,7 +68,8 @@ backwards from 29-29, and each one uses the results of the later ones.
 | `src/cards.rs`, `src/envido.rs` | Cards, envido scores and bets |
 | `src/public.rs` | What both players can see, and the legal moves |
 | `src/classes.rs` | Groups of equivalent hands |
-| `src/endgame.rs` | Exact solver for tricks two and three |
+| `src/endgame.rs` | Tricks two and three by strength, for solving whole hands |
+| `src/endgame/real.rs` | Tricks two and three with real cards, for answering questions |
 | `src/first_trick.rs` | Solver for the whole hand at one score |
 | `src/sweep.rs` | Solves all the scores |
 | `src/advisor.rs` | Answers a question about a hand in progress |
@@ -82,12 +84,12 @@ strategy fixed and known. At a true equilibrium that is zero.
 
 | | Points per hand |
 |---|---|
-| First trick, typical score | 0.02 |
-| First trick, worst scores | about 0.2 |
-| Whole hand on the real deck, at 28-28 | about 0.02 |
+| Until the envido is settled, typical score | 0.035 |
+| Until the envido is settled, worst score | 0.11 |
+| Tricks two and three on the real deck | 0.001 to 0.005 |
 
 The first two come from the solver's own model of the game. The last is from an
-independent check with real cards (`examples/exploit.rs`), so far only at that score.
+independent check with real cards at five scores (`examples/live.rs`).
 
 Differences between moves under 0.3% of match-winning chance are within the error.
 

@@ -5,11 +5,13 @@
 //! Plays the first trick of random hands by the advice. Then one player goes on following
 //! it, while the other knows exactly how and answers as well as possible.
 use std::sync::Arc;
-use truco_solver::advisor::{Answer, Book, Event, Move, Question, Session};
+use truco_solver::advisor::{Answer, Book, Event, Question, Session};
 use truco_solver::cards::{disjoint, envido_score, Card};
+use truco_solver::classes::Holding;
+use truco_solver::envido::Call;
 use truco_solver::first_trick::Shared;
-use truco_solver::public::Public;
-use truco_solver::response::Responder;
+use truco_solver::public::{Act, Envido, Public};
+use truco_solver::response::{Responder, Strategy};
 use truco_solver::sweep;
 
 fn main() {
@@ -37,70 +39,75 @@ fn main() {
             continue;
         }
         dealt += 1;
-        let session = |me: usize| {
-            let q = Question { score, me, hand: deal[me], events: vec![] };
-            Session::new(&shared, equity.clone(), &book, q, effort).unwrap()
-        };
-        // Each player's own advice, and a neutral record of who can hold what.
-        let mut seats = [session(0), session(1)];
-        let mut truth = session(0);
-        truth.trust_completely();
-        let mut events: Vec<Event> = vec![];
-        let over = loop {
-            let v = Question { score, me: 0, hand: deal[0], events: events.clone() }.view().unwrap();
-            if v.winner.or(v.match_winner).is_some() {
-                break true;
+        // Both players get the same advice for the same hand, so one session serves both.
+        let q = Question { score, me: 0, hand: deal[0], events: vec![] };
+        let mut table = Session::new(&shared, equity.clone(), &book, q, effort).unwrap();
+        table.observe();
+        let mut played: [Vec<Card>; 2] = Default::default();
+        let mut over = false;
+        loop {
+            while table.work() < 1.0 {}
+            if matches!(table.answer(), Some(Answer::Over)) {
+                over = true;
             }
-            if v.public.trick > 0 {
-                break false;
+            let now = *table.situation(0).0;
+            if over || now.trick > 0 {
+                break;
             }
-            let s = &mut seats[v.public.to_act()];
-            while s.work() < 1.0 {}
-            let Some(Answer::Moves(moves)) = s.answer() else { panic!("{events:?}") };
-            let mut x = (random() % 1_000_000) as f32 / 1e6;
-            let pick = moves.iter().find(|m| {
-                x -= m.1;
+            let who = now.to_act();
+            let mut held = Holding::new(&shared.classes, shared.classes.class_of(&deal[who]));
+            let mut cards = deal[who].to_vec();
+            cards.sort_by_key(|c| c.strength());
+            for x in &played[who] {
+                let slot = cards.iter().position(|y| y == x).unwrap();
+                cards.remove(slot);
+                held = held.without(slot);
+            }
+            let mut s = [0.0; 8];
+            table.with_suits(&now, &held, &cards, &Default::default(), &mut s);
+            let acts = now.actions();
+            let mut x = s.iter().sum::<f32>() * (random() % 1_000_000) as f32 / 1e6;
+            let mut options = (0..acts.len()).filter(|&a| s[a] > 0.0);
+            let first = options.clone().next();
+            let pick = options.find(|&a| {
+                x -= s[a];
                 x < 0.0
             });
-            let mut next = vec![match &pick.unwrap_or(&moves[0]).0 {
-                Move::Card(c) => Event::Play(c[random() % c.len()]),
-                Move::Envido => Event::Envido,
-                Move::Real => Event::Real,
-                Move::Falta => Event::Falta,
-                Move::Truco => Event::Truco,
-                Move::Quiero => Event::Quiero,
-                Move::NoQuiero => Event::NoQuiero,
+            let mut next = vec![match acts[pick.or(first).unwrap()] {
+                Act::Card(slot) => {
+                    played[who].push(cards[slot as usize]);
+                    Event::Play(cards[slot as usize])
+                }
+                Act::Env(Call::Envido) => Event::Envido,
+                Act::Env(Call::Real) => Event::Real,
+                Act::Env(Call::Falta) => Event::Falta,
+                Act::Raise => Event::Truco,
+                Act::Yes => Event::Quiero,
+                Act::No => Event::NoQuiero,
             }];
-            events.extend(&next);
-            if (Question { score, me: 0, hand: deal[0], events: events.clone() }).view().unwrap().declare {
+            if next[0] == Event::Quiero && matches!(now.envido, Envido::Pending(_)) {
                 let [m, p] = deal.map(|h| envido_score(&h));
                 next.push(Event::Declare(m, (p > m).then_some(p)));
-                events.push(next[1]);
             }
-            seats.iter_mut().chain([&mut truth]).for_each(|s| s.follow(&next));
-        };
-        if over {
-            gains.push(0.0);
-            continue;
+            table.follow(&next);
         }
-        let me = dealt % 2;
-        for s in seats.iter_mut().chain([&mut truth]) {
-            while s.work() < 1.0 {}
+        let mut gain = 0.0;
+        if !over {
+            let r = Responder {
+                classes: &shared.classes,
+                equity: &equity,
+                strategy: &table,
+                suits: true,
+                first_trick_only: false,
+            };
+            // Either player could be the perfect one.
+            for (me, hand) in deal.iter().enumerate() {
+                let (now, theirs) = table.situation(1 - me);
+                let v = r.from(now, me, hand, [&played[0], &played[1]], theirs);
+                gain += (v.best - v.own) / point / 2.0;
+            }
         }
-        let adviser = &mut seats[1 - me];
-        adviser.solve_endgame();
-        let cards: Vec<Card> =
-            events.iter().filter_map(|e| if let Event::Play(c) = e { Some(*c) } else { None }).collect();
-        let (now, theirs) = truth.situation(1 - me);
-        let r = Responder {
-            classes: &shared.classes,
-            equity: &equity,
-            strategy: &*adviser,
-            suits: true,
-            first_trick_only: false,
-        };
-        let v = r.from(now, me, &deal[me], [&cards[..1], &cards[1..]], theirs);
-        gains.push((v.best - v.own) / point);
+        gains.push(gain);
         if dealt % 10 == 0 {
             eprintln!("{dealt}: {:.4}", gains.iter().sum::<f64>() / gains.len() as f64);
         }

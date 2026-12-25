@@ -1293,7 +1293,7 @@ impl<'a> Solver<'a> {
 
     /// Solves every endgame on its own, exactly, for the ranges that the average
     /// strategy brings to it. This is what the app does for the one it is asked about.
-    pub fn polish(&mut self, iterations: u32) {
+    pub fn polish(&mut self, iterations: u32, merge: bool) {
         std::mem::swap(&mut self.regret, &mut self.average);
         self.down(true);
         std::mem::swap(&mut self.regret, &mut self.average);
@@ -1306,8 +1306,11 @@ impl<'a> Solver<'a> {
                 let total = sums[p].max(1e-12);
                 l.reach[p].iter().map(|x| x / total + 1e-5).collect::<Vec<_>>()
             });
-            let mut e = endgame::Endgame::new(l.graph.clone(), l.pay, unit);
-            e.run(iterations);
+            // Endgames that hardly ever happen need less care.
+            let often = (sums[0] * sums[1]) as f64 > 1e-7;
+            let graph = self.shared.graph(endgame::Shape { merge, ..l.graph.shape });
+            let mut e = endgame::Endgame::new(graph, l.pay, unit);
+            e.run(if often { iterations } else { iterations / 5 });
             let v = e.pass(endgame::Mode::Average);
             for (i, p) in order.into_iter().enumerate() {
                 l.value[p] = v[i].to_vec();
@@ -1317,16 +1320,18 @@ impl<'a> Solver<'a> {
     }
 
     /// The gap over the first trick, taking the values of polished endgames as they are:
-    /// `(gain of a perfect opponent, mano's match equity)`.
-    pub fn polished_gap(&mut self) -> (f64, f64) {
+    /// `(gain of a perfect opponent, mano's match equity, gain before the envido is settled)`.
+    pub fn polished_gap(&mut self) -> (f64, f64, f64) {
         std::mem::swap(&mut self.regret, &mut self.average);
         self.down(true);
         self.leaves.iter_mut().for_each(|l| l.reach = Default::default());
         let own = self.up(Pass::Follow);
         let best = [0, 1].map(|p| self.up(Pass::Best(p))[p]);
+        let early = [0, 1].map(|p| self.up(Pass::BestEarly(p))[p]);
         std::mem::swap(&mut self.regret, &mut self.average);
         let gain = (best[0] + best[1] - own[0] - own[1]) as f64 / 2.0;
-        (gain, self.center as f64 + (own[0] - own[1]) as f64 / 2.0)
+        let early = (early[0] + early[1] - own[0] - own[1]) as f64 / 2.0;
+        (gain, self.center as f64 + (own[0] - own[1]) as f64 / 2.0, early)
     }
 
     fn up(&mut self, pass: Pass) -> [f32; 2] {

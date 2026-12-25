@@ -6,10 +6,34 @@
 use crate::cards::{Card, Hand};
 use crate::classes::Holding;
 use crate::public::{Act, Envido, Equity, Public};
+use std::collections::HashMap;
 
 /// Something that says how a hand plays, as probabilities over `Public::actions`.
 pub trait Strategy {
     fn strategy(&self, p: &Public, h: &Holding, out: &mut [f32; 8]);
+
+    /// The same with the actual cards: what the player has left, by increasing strength,
+    /// and what has been played. Here equal strengths are separate choices.
+    fn with_suits(&self, p: &Public, h: &Holding, _cards: &[Card], _table: &Table, out: &mut [f32; 8]) {
+        self.strategy(p, h, out);
+        split_equal(p, h, out);
+    }
+}
+
+/// Real cards played, `[trick][player]`.
+pub type Table = [[Option<Card>; 2]; 3];
+
+/// Shares what is meant for a strength between all cards of that strength.
+pub fn split_equal(p: &Public, h: &Holding, out: &mut [f32; 8]) {
+    let acts = p.actions();
+    let slots = acts.iter().filter(|a| matches!(a, Act::Card(_))).count();
+    let mut i = 0;
+    while i < slots {
+        let same = (i..slots).take_while(|&j| h.cards[j] == h.cards[i]).count();
+        let each = out[i] / same as f32;
+        out[i..i + same].fill(each);
+        i += same;
+    }
 }
 
 /// One hand the opponent may hold.
@@ -46,6 +70,14 @@ impl std::ops::AddAssign for Values {
     }
 }
 
+impl Other {
+    fn without(&self, slot: usize) -> Other {
+        let mut cards = self.cards;
+        cards[slot..].rotate_left(1);
+        Other { holding: self.holding.without(slot), cards, ..*self }
+    }
+}
+
 impl<S: Strategy> Responder<'_, S> {
     fn sorted(hand: &Hand) -> Hand {
         let mut h = *hand;
@@ -56,14 +88,15 @@ impl<S: Strategy> Responder<'_, S> {
     /// Values for `me` holding this hand at the start.
     pub fn hand(&self, score: [u8; 2], me: usize, hand: &Hand) -> Values {
         let c = self.classes;
-        let mine = Holding::new(c, c.class_of(hand));
+        let sorted = Self::sorted(hand);
+        let mine = Other { weight: 1.0, holding: Holding::new(c, c.class_of(hand)), cards: sorted };
         if !self.suits {
-            let given = &c.given[mine.class as usize * c.len()..][..c.len()];
+            let given = &c.given[mine.holding.class as usize * c.len()..][..c.len()];
             let others: Vec<Other> = (0..c.len())
                 .filter(|&k| given[k] > 0.0)
                 .map(|k| Other { weight: given[k], holding: Holding::new(c, k), cards: c.cards[k].map(Card) })
                 .collect();
-            return self.walk(&Public::new(score), me, &mine, &others);
+            return self.walk(&Public::new(score), &Table::default(), me, &mine, &others);
         }
         let others: Vec<Other> = c
             .hands
@@ -75,14 +108,14 @@ impl<S: Strategy> Responder<'_, S> {
                 cards: Self::sorted(h),
             })
             .collect();
-        self.walk(&Public::new(score), me, &mine, &others)
+        self.walk(&Public::new(score), &Table::default(), me, &mine, &others)
     }
 
     /// Values from the middle of a hand, given how likely each real hand of the opponent
     /// is and which cards each player has played.
     pub fn from(&self, p: &Public, me: usize, hand: &Hand, played: [&[Card]; 2], theirs: &[f32]) -> Values {
         let c = self.classes;
-        let left = |hand: &Hand, played: &[Card]| {
+        let left = |hand: &Hand, played: &[Card], weight: f32| {
             let mut cards = Self::sorted(hand);
             let mut holding = Holding::new(c, c.class_of(hand));
             for x in played {
@@ -90,7 +123,7 @@ impl<S: Strategy> Responder<'_, S> {
                 cards[slot..].rotate_left(1);
                 holding = holding.without(slot);
             }
-            (cards, holding)
+            Other { weight, holding, cards }
         };
         let gone = played[1 - me];
         let fits = |h: &Hand| crate::cards::disjoint(h, hand) && gone.iter().all(|x| h.contains(x));
@@ -99,13 +132,14 @@ impl<S: Strategy> Responder<'_, S> {
             .iter()
             .zip(theirs)
             .filter(|((h, _), &w)| w > 0.0 && fits(h))
-            .map(|((h, _), &weight)| {
-                let (cards, holding) = left(h, gone);
-                Other { weight, holding, cards }
-            })
+            .map(|((h, _), &weight)| left(h, gone, weight))
             .collect();
         let total: f64 = others.iter().map(|o| o.weight as f64).sum();
-        let v = self.walk(p, me, &left(hand, played[me]).1, &others);
+        let mut table = Table::default();
+        for (q, cards) in played.iter().enumerate() {
+            cards.iter().enumerate().for_each(|(t, c)| table[t][q] = Some(*c));
+        }
+        let v = self.walk(p, &table, me, &left(hand, played[me], 1.0), &others);
         Values { best: v.best / total, own: v.own / total }
     }
 
@@ -115,31 +149,49 @@ impl<S: Strategy> Responder<'_, S> {
         Values { best: v, own: v }
     }
 
-    fn walk(&self, p: &Public, me: usize, mine: &Holding, others: &[Other]) -> Values {
+    fn strategy(&self, p: &Public, table: &Table, o: &Other, out: &mut [f32; 8]) {
+        if self.suits {
+            self.strategy.with_suits(p, &o.holding, &o.cards[..3 - p.cards_played(p.to_act())], table, out);
+        } else {
+            self.strategy.strategy(p, &o.holding, out);
+        }
+    }
+
+    fn walk(&self, p: &Public, table: &Table, me: usize, mine: &Other, others: &[Other]) -> Values {
         if others.is_empty() {
             return Values::default();
         }
         let acts = p.actions();
         let mut s = [0.0; 8];
         if p.to_act() == me {
-            self.strategy.strategy(p, mine, &mut s);
+            self.strategy(p, table, mine, &mut s);
+            let left = 3 - p.cards_played(me);
             let mut out = Values { best: f64::NEG_INFINITY, own: 0.0 };
             for (a, act) in acts.iter().enumerate() {
+                let mut chance = s[a];
                 let v = match *act {
                     Act::Card(slot) => {
-                        if !mine.distinct(slot as usize) {
-                            continue;
+                        let slot = slot as usize;
+                        // Suits hardly matter in the first trick, so save the time there.
+                        if !self.suits || p.trick == 0 {
+                            if !mine.holding.distinct(slot) {
+                                continue;
+                            }
+                            let same = |&j: &usize| mine.holding.cards[j] == mine.holding.cards[slot];
+                            chance = (slot..left).filter(same).map(|j| s[j]).sum();
                         }
                         let mut q = *p;
-                        match q.play(mine.cards[slot as usize]) {
+                        let mut table = *table;
+                        table[p.trick as usize][me] = Some(mine.cards[slot]);
+                        match q.play(mine.holding.cards[slot]) {
                             Some(w) => self.end(me, q.payoff(self.equity, w), others),
-                            None => self.walk(&q, me, &mine.without(slot as usize), others),
+                            None => self.walk(&q, &table, me, &mine.without(slot), others),
                         }
                     }
-                    act => self.call(p, act, me, mine, others),
+                    act => self.call(p, table, act, me, mine, others),
                 };
                 out.best = out.best.max(v.best);
-                out.own += s[a] as f64 * v.own;
+                out.own += chance as f64 * v.own;
             }
             if self.first_trick_only && p.trick > 0 {
                 out.best = out.own;
@@ -147,8 +199,17 @@ impl<S: Strategy> Responder<'_, S> {
             return out;
         }
         let mut split: [Vec<Other>; 8] = Default::default();
+        // Suits do not matter to the strategy in the first trick.
+        let mut known: HashMap<(u16, [u8; 3]), [f32; 8]> = HashMap::new();
         for o in others {
-            self.strategy.strategy(p, &o.holding, &mut s);
+            if p.trick == 0 {
+                s = *known.entry((o.holding.class, o.holding.cards)).or_insert_with(|| {
+                    self.strategy(p, table, o, &mut s);
+                    s
+                });
+            } else {
+                self.strategy(p, table, o, &mut s);
+            }
             for a in 0..acts.len() {
                 let weight = o.weight * s[a];
                 if weight > 1e-9 {
@@ -164,44 +225,31 @@ impl<S: Strategy> Responder<'_, S> {
                 Act::Card(slot) => {
                     let slot = slot as usize;
                     for o in &split[a] {
-                        // Equal strengths are equivalent to the strategy, so split them evenly.
-                        let left = 3 - p.cards_played(p.to_act());
-                        let same = (slot..left).filter(|&i| {
-                            i == slot || self.suits && o.holding.cards[i] == o.holding.cards[slot]
-                        });
-                        let n = same.clone().count() as f32;
-                        for i in same {
-                            let mut cards = o.cards;
-                            cards[i..].rotate_left(1);
-                            let holding = o.holding.without(slot);
-                            by_card[o.cards[i].0 as usize].push(Other {
-                                weight: o.weight / n,
-                                holding,
-                                cards,
-                            });
-                        }
+                        by_card[o.cards[slot].0 as usize].push(o.without(slot));
                     }
                 }
-                act => out += self.call(p, act, me, mine, &split[a]),
+                act => out += self.call(p, table, act, me, mine, &split[a]),
             }
         }
         for (card, group) in by_card.iter().enumerate().filter(|(_, g)| !g.is_empty()) {
             let mut q = *p;
+            let mut table = *table;
+            table[p.trick as usize][1 - me] = Some(Card(card as u8));
             out += match q.play(if self.suits { Card(card as u8).strength() } else { card as u8 }) {
                 Some(w) => self.end(me, q.payoff(self.equity, w), group),
-                None => self.walk(&q, me, mine, group),
+                None => self.walk(&q, &table, me, mine, group),
             };
         }
         out
     }
 
-    fn call(&self, p: &Public, act: Act, me: usize, mine: &Holding, others: &[Other]) -> Values {
+    fn call(&self, p: &Public, table: &Table, act: Act, me: usize, mine: &Other, others: &[Other]) -> Values {
         if others.is_empty() {
             return Values::default();
         }
         if let (Envido::Pending(_), Act::Yes) = (p.envido, act) {
             let envido = |h: &Holding| self.classes.envido[h.class as usize];
-            let e = envido(mine);
+            let e = envido(&mine.holding);
             // Group by exactly what is said out loud: one group for "son buenas".
             let mut groups: Vec<Vec<Other>> = vec![vec![]; 35];
             for o in others {
@@ -220,7 +268,7 @@ impl<S: Strategy> Responder<'_, S> {
                 out += if q.match_over() {
                     self.end(me, q.payoff_match_over(), g)
                 } else {
-                    self.walk(&q, me, mine, g)
+                    self.walk(&q, table, me, mine, g)
                 };
             }
             return out;
@@ -229,7 +277,7 @@ impl<S: Strategy> Responder<'_, S> {
         match q.call(act) {
             Some(w) => self.end(me, q.payoff(self.equity, w), others),
             None if q.match_over() => self.end(me, q.payoff_match_over(), others),
-            None => self.walk(&q, me, mine, others),
+            None => self.walk(&q, table, me, mine, others),
         }
     }
 

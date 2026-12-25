@@ -5,12 +5,13 @@
 //! rest of trick one if needed, then tricks two and three exactly.
 use crate::cards::{disjoint, envido_score, Card, Hand};
 use crate::classes::{Classes, Holding, NONE, STRENGTHS};
-use crate::endgame::{Endgame, Graph, F, L, PAIRS};
+use crate::endgame::real::{RealEndgame, Seen};
+use crate::endgame::{F, L};
 use crate::envido::Call;
-use crate::first_trick::{cost_from_byte, endgame_of, index, spot, Settings, Shared, Solver};
+use crate::first_trick::{cost_from_byte, endgame_of, spot, Settings, Shared, Solver};
 use crate::public::{Act, Envido, Equity, Public};
+use crate::response::{split_equal, Table};
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::Arc;
 
 /// Something that happened in the hand, in order. Whose turn it was is implied.
@@ -191,8 +192,9 @@ pub struct Session<'a> {
     cards: Vec<Card>,
     stage: Stage<'a>,
     effort: f32,
-    /// How much of a chance hands keep that would not have played like this.
-    doubt: f32,
+    /// Only for measuring: solve for both players, and keep track of who can really hold
+    /// what when both follow the advice, without the doubt that goes into `weights`.
+    observing: Option<[Vec<f32>; 2]>,
     answer: Option<Answer>,
 }
 
@@ -201,16 +203,13 @@ enum Stage<'a> {
     /// The rest of the first trick, solved from a point where the envido was settled or,
     /// for lines missing from the book, still open.
     Middle(Box<Solver<'a>>, bool),
-    Late(Box<Late>),
-}
-
-struct Late {
-    end: Endgame,
+    /// Tricks two and three, solved with the real cards.
+    Late(Box<RealEndgame>),
 }
 
 const MIDDLE: u32 = 200;
 const MIDDLE_OPEN: u32 = 60;
-const LATE: u32 = 300;
+const LATE: u32 = 150;
 
 impl<'a> Session<'a> {
     /// `effort` scales how long to solve for; 1 is the normal amount.
@@ -229,8 +228,6 @@ impl<'a> Session<'a> {
         if question.score.iter().any(|&s| s > 29) {
             return Err("Scores go from 0 to 29.".into());
         }
-        let mut cards = hand.to_vec();
-        cards.sort_by_key(|c| c.strength());
         let session = Session {
             shared,
             equity,
@@ -239,10 +236,10 @@ impl<'a> Session<'a> {
             now: Public::new(question.score),
             next: 0,
             held: Holding::new(c, c.class_of(&hand)),
-            cards,
+            cards: by_strength(&hand),
             stage: Stage::Replay,
             effort,
-            doubt: 0.03,
+            observing: None,
             answer: None,
             question,
         };
@@ -407,9 +404,9 @@ impl<'a> Session<'a> {
             }
             Stage::Late(l) => {
                 let target = (LATE as f32 * self.effort) as u32;
-                if l.end.iterations < target {
-                    l.end.run(10);
-                    return 0.7 + 0.29 * (l.end.iterations as f32 / target as f32).min(1.0);
+                if l.iterations < target {
+                    l.run(5);
+                    return 0.7 + 0.29 * (l.iterations as f32 / target as f32).min(1.0);
                 }
                 self.answer = self.replay();
                 1.0
@@ -423,23 +420,15 @@ impl<'a> Session<'a> {
         self.answer = None;
     }
 
-    /// Takes the players at their word: hands that would not have played like this are
-    /// ruled out. For measuring, not for advice.
-    pub fn trust_completely(&mut self) {
-        self.doubt = 0.0;
-    }
-
-    /// Solves tricks two and three once the first is over, whoever is to act.
-    pub fn solve_endgame(&mut self) {
-        assert!(self.now.trick == 1 && self.next == self.question.events.len());
-        let mut late = self.late();
-        late.end.run((LATE as f32 * self.effort) as u32);
-        self.stage = Stage::Late(Box::new(late));
+    /// Follows a hand for measuring instead of advising. Every decision can then be looked
+    /// up with [`Strategy`](crate::response::Strategy).
+    pub fn observe(&mut self) {
+        self.observing = Some(self.weights.clone());
     }
 
     /// The table as it is now, and how likely each real hand is for a player.
     pub fn situation(&self, player: usize) -> (&Public, &[f32]) {
-        (&self.now, &self.weights[player])
+        (&self.now, &self.observing.as_ref().unwrap_or(&self.weights)[player])
     }
 
     pub fn answer(&self) -> Option<&Answer> {
@@ -462,7 +451,7 @@ impl<'a> Session<'a> {
             let last = self.next == self.question.events.len();
             let mine = p.to_act() == self.question.me;
             // Solve ahead only if some decision depends on it.
-            let needed = !last || mine;
+            let needed = !last || mine || self.observing.is_some();
             if needed && p.trick > 0 && !matches!(self.stage, Stage::Late(_)) {
                 self.stage = Stage::Late(Box::new(self.late()));
                 return None;
@@ -476,7 +465,11 @@ impl<'a> Session<'a> {
                 return None;
             }
             if last {
-                return Some(if mine { self.advise() } else { Answer::TheirTurn });
+                return Some(if mine && self.observing.is_none() {
+                    self.advise()
+                } else {
+                    Answer::TheirTurn
+                });
             }
             let e = self.question.events[self.next];
             self.next += 1;
@@ -497,13 +490,15 @@ impl<'a> Session<'a> {
                     self.next += 1;
                     self.now.show(m, pie.unwrap_or(0));
                     let hands = &self.shared.classes.hands;
-                    for (i, (h, _)) in hands.iter().enumerate() {
-                        let s = envido_score(h);
-                        if s != m {
-                            self.weights[0][i] = 0.0;
-                        }
-                        if pie.map_or(s > m, |x| s != x) {
-                            self.weights[1][i] = 0.0;
+                    for [mano, other] in [&mut self.weights].into_iter().chain(&mut self.observing) {
+                        for (i, (h, _)) in hands.iter().enumerate() {
+                            let s = envido_score(h);
+                            if s != m {
+                                mano[i] = 0.0;
+                            }
+                            if pie.map_or(s > m, |x| s != x) {
+                                other[i] = 0.0;
+                            }
                         }
                     }
                     false
@@ -516,21 +511,20 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Strategy of any hand at a situation; false if it was never solved.
-    fn strategy(&self, p: &Public, h: &Holding, out: &mut [f32; 8]) -> bool {
-        let c = &self.shared.classes;
+    /// Strategy of any hand at a situation, over real cards and then calls; false if it
+    /// was never solved. `cards` are the ones left, by strength.
+    fn strategy(&self, p: &Public, h: &Holding, cards: &[Card], table: &Table, out: &mut [f32; 8]) -> bool {
         match &self.stage {
-            Stage::Late(l) if p.trick > 0 => {
-                let k = l.end.graph.strategy(&l.end.average, &spot(p), index(c, p, h), out);
-                clean(&mut out[..k], l.end.slip);
-                true
+            Stage::Late(l) if p.trick > 0 => return l.strategy(&spot(p), &seen(p, table), cards, out),
+            Stage::Middle(s, from) if p.trick == 0 && *from == settled(p) => s.strategy(p, h, out),
+            _ => {
+                if !self.book.read(&self.shared.classes, p, h, false, out) {
+                    return false;
+                }
             }
-            Stage::Middle(s, from) if p.trick == 0 && *from == settled(p) => {
-                s.strategy(p, h, out);
-                true
-            }
-            _ => self.book.read(c, p, h, false, out),
         }
+        split_equal(p, h, out);
+        true
     }
 
     /// Updates what the player to act can hold, given what they did.
@@ -539,70 +533,75 @@ impl<'a> Session<'a> {
         let shared = self.shared;
         let c = &shared.classes;
         let acts = p.actions();
-        let played: Vec<Card> = self.played_by(me);
+        let table = self.table(self.next - 1);
+        let played = |q: usize| table.iter().filter_map(move |t| t[q]);
         let mut chance = vec![0.0f32; c.hands.len()];
         let mut known = true;
-        let mut cache: HashMap<(u16, [u8; 3]), Option<[f32; 8]>> = HashMap::new();
+        let mut cache: HashMap<u16, Option<[f32; 8]>> = HashMap::new();
         for (i, (h, k)) in c.hands.iter().enumerate() {
             if self.weights[me][i] == 0.0 {
                 continue;
             }
-            if let Event::Play(card) = e {
-                if !h.contains(&card) || played.contains(&card) {
-                    self.weights[me][i] = 0.0;
-                    continue;
-                }
+            let possible = match e {
+                Event::Play(card) => h.contains(&card) && !played(me).any(|x| x == card),
+                _ => true,
+            };
+            if !possible || p.trick > 0 && played(1 - me).any(|x| h.contains(&x)) {
+                self.weights[me][i] = 0.0;
+                continue;
             }
             if !known {
                 continue;
             }
             let mut held = Holding::new(c, *k as usize);
-            for x in &played {
-                let slot = (0..3).find(|&s| held.cards[s] == x.strength()).unwrap();
+            let mut cards = by_strength(h);
+            for x in played(me) {
+                let slot = cards.iter().position(|&y| y == x).unwrap();
+                cards.remove(slot);
                 held = held.without(slot);
             }
-            let s = cache.entry((*k, held.cards)).or_insert_with(|| {
+            let find = || {
                 let mut out = [0.0; 8];
-                self.strategy(p, &held, &mut out).then_some(out)
-            });
+                self.strategy(p, &held, &cards, &table, &mut out).then_some(out)
+            };
+            // Suits play no part in the first trick.
+            let s = if p.trick == 0 { *cache.entry(*k).or_insert_with(find) } else { find() };
             let Some(s) = s else {
                 known = false;
                 continue;
             };
             chance[i] = match e {
-                Event::Play(card) => {
-                    let slot = (0..3).find(|&s| held.cards[s] == card.strength()).unwrap();
-                    // Which of two equal cards is played makes no difference.
-                    let same = held.cards.iter().filter(|&&x| x == card.strength()).count();
-                    s[slot] / same as f32
-                }
+                Event::Play(card) => s[cards.iter().position(|&x| x == card).unwrap()],
                 e => acts.iter().position(|&a| a == as_act(e)).map_or(0.0, |a| s[a]),
             };
         }
         if !known {
             return;
         }
+        if let Some(exact) = &mut self.observing {
+            exact[me].iter_mut().zip(&chance).for_each(|(w, c)| *w *= c);
+        }
         // Nobody plays perfectly, so never rule a hand out completely. If the move is one
-        // that a perfect player never makes, it says nothing about the hand.
+        // that a perfect player never makes, it says nothing about the hand. More doubt
+        // than this would cost something against players who are close to perfect.
         let w = &mut self.weights[me];
         let total: f32 = w.iter().sum();
         let usual = w.iter().zip(&chance).map(|(w, c)| w * c).sum::<f32>() / total;
-        let floor = self.doubt * (usual + 3e-4);
+        let floor = 0.003 * usual + 1e-5;
         w.iter_mut().zip(&chance).for_each(|(w, c)| *w *= c + floor);
         let top = w.iter().copied().fold(0.0, f32::max);
         w.iter_mut().for_each(|w| *w /= top);
     }
 
-    fn played_by(&self, player: usize) -> Vec<Card> {
+    /// The real cards on the table after this many events.
+    fn table(&self, events: usize) -> Table {
         let mut p = Public::new(self.question.score);
-        let mut out = vec![];
-        let mut events = self.question.events[..self.next - 1].iter();
+        let mut out = Table::default();
+        let mut events = self.question.events[..events].iter();
         while let Some(&e) = events.next() {
             match e {
                 Event::Play(card) => {
-                    if p.to_act() == player {
-                        out.push(card);
-                    }
+                    out[p.trick as usize][p.to_act()] = Some(card);
                     p.play(card.strength());
                 }
                 Event::Quiero if matches!(p.envido, Envido::Pending(_)) => {
@@ -647,40 +646,28 @@ impl<'a> Session<'a> {
         )
     }
 
-    fn late(&self) -> Late {
+    fn late(&self) -> RealEndgame {
         let c = &self.shared.classes;
         let p = &self.now;
         let leader = p.leader as usize;
-        let first = self.first_cards();
-        let reach = [L, F].map(|side| {
+        let first = self.table(self.next)[0].map(|x| x.expect("the first trick is over"));
+        let hands = [L, F].map(|side| {
             let player = if side == L { leader } else { 1 - leader };
             let (own, other) = (first[player], first[1 - player]);
-            let mut w = vec![0.0f32; PAIRS];
-            for ((h, _), x) in c.hands.iter().zip(&self.weights[player]) {
-                if *x == 0.0 || h.contains(&other) {
-                    continue;
-                }
-                let rest: Vec<u8> = h.iter().filter(|&&x| x != own).map(|x| x.strength()).collect();
-                w[c.pair(rest[0], rest[1]).unwrap()] += x;
-            }
-            let total: f32 = w.iter().sum();
-            w.iter_mut().for_each(|x| *x /= total);
-            w
+            let known = c.hands.iter().zip(&self.weights[player]);
+            known
+                .filter(|((h, _), &w)| w > 0.0 && h.contains(&own) && !h.contains(&other))
+                .map(|((h, _), &w)| {
+                    let mut rest = h.iter().copied().filter(|&x| x != own);
+                    ([0; 2].map(|_| rest.next().unwrap()), w)
+                })
+                .collect()
         });
         let (mut shape, pay) = endgame_of(p, &self.equity, self.center(), false);
         if self.question.pointless_raise() {
             shape.max_raise = [3, 3];
         }
-        let mut end = Endgame::new(Rc::new(Graph::new(c, shape)), pay, reach);
-        end.slip = 0.002;
-        Late { end }
-    }
-
-    /// The real cards of the first trick, `[mano, pie]`.
-    fn first_cards(&self) -> [Card; 2] {
-        let mut cards =
-            self.question.events.iter().filter_map(|e| if let Event::Play(c) = e { Some(*c) } else { None });
-        [cards.next().unwrap(), cards.next().unwrap()]
+        RealEndgame::new(shape, pay, hands)
     }
 
     /// Match equity each action gives up against the best one.
@@ -688,8 +675,11 @@ impl<'a> Session<'a> {
         let p = self.now;
         let c = &self.shared.classes;
         let mut out = [0.0; 8];
+        let table = self.table(self.next);
         let values = match &mut self.stage {
-            Stage::Late(l) if p.trick > 0 => l.end.action_values(&spot(&p), index(c, &p, &self.held)),
+            Stage::Late(l) if p.trick > 0 => {
+                l.action_values(&spot(&p), &seen(&p, &table), &self.cards).unwrap_or_default()
+            }
             Stage::Middle(s, from) if *from == settled(&p) => {
                 s.action_values(&p, &self.held).unwrap_or_default()
             }
@@ -698,17 +688,23 @@ impl<'a> Session<'a> {
                 return out;
             }
         };
-        let ok = |a: usize| !matches!(p.actions()[a], Act::Card(s) if !self.held.distinct(s as usize));
+        let ok = |a: usize| self.choice(p.actions()[a]);
         let known = values.iter().take(p.actions().len());
         let best = known.enumerate().filter(|(a, _)| ok(*a)).map(|(_, v)| *v).fold(f32::MIN, f32::max);
         values.iter().zip(&mut out).for_each(|(v, o)| *o = best - v);
         out
     }
 
+    /// Whether an action is a real choice. Suits play no part in the first trick, so equal
+    /// cards are the same choice there.
+    fn choice(&self, a: Act) -> bool {
+        !matches!(a, Act::Card(s) if self.now.trick == 0 && !self.held.distinct(s as usize))
+    }
+
     fn advise(&mut self) -> Answer {
         let p = &self.now.clone();
         let mut s = [0.0; 8];
-        if !self.strategy(p, &self.held, &mut s) {
+        if !self.strategy(p, &self.held, &self.cards, &self.table(self.next), &mut s) {
             return Answer::Unknown;
         }
         let acts = p.actions();
@@ -716,18 +712,22 @@ impl<'a> Session<'a> {
         // Drop raises that are only there because somebody made a pointless one. They
         // are no better than the best move, so give their share to that.
         let total: f32 = s[..acts.len()].iter().sum();
-        let ok = |a: &usize| !matches!(acts[*a], Act::Card(s) if !self.held.distinct(s as usize));
+        let ok = |a: &usize| self.choice(acts[*a]);
         let best = (0..acts.len()).filter(ok).min_by(|&a, &b| costs[a].total_cmp(&costs[b])).unwrap();
         s[best] += (1.0 - total).max(0.0);
         let mut out: Vec<(Move, f32, f32)> = vec![];
-        for ((a, &x), cost) in acts.iter().zip(&s).zip(costs) {
+        for ((a, mut x), cost) in acts.iter().zip(s).zip(costs) {
             let m = match *a {
                 Act::Card(slot) => {
-                    if !self.held.distinct(slot as usize) {
+                    if !self.choice(*a) {
                         continue;
                     }
-                    let strength = self.held.cards[slot as usize];
-                    Move::Card(self.cards.iter().copied().filter(|c| c.strength() == strength).collect())
+                    let card = self.cards[slot as usize];
+                    let same =
+                        |c: &Card| if p.trick == 0 { c.strength() == card.strength() } else { *c == card };
+                    let cards: Vec<Card> = self.cards.iter().copied().filter(same).collect();
+                    x *= cards.len() as f32;
+                    Move::Card(cards)
                 }
                 Act::Raise => Move::Truco,
                 Act::Yes => Move::Quiero,
@@ -767,17 +767,26 @@ impl<'a> Session<'a> {
 }
 
 impl crate::response::Strategy for Session<'_> {
-    fn strategy(&self, p: &Public, h: &Holding, out: &mut [f32; 8]) {
-        Session::strategy(self, p, h, out);
+    fn strategy(&self, _: &Public, _: &Holding, _: &mut [f32; 8]) {
+        unreachable!("the advice depends on suits");
+    }
+
+    fn with_suits(&self, p: &Public, h: &Holding, cards: &[Card], table: &Table, out: &mut [f32; 8]) {
+        Session::strategy(self, p, h, cards, table, out);
     }
 }
 
-/// Removes practice slips from a solved strategy.
-fn clean(s: &mut [f32], slip: f32) {
-    let k = s.len() as f32;
-    s.iter_mut().for_each(|x| *x = (*x - 1.5 * slip / k).max(0.0));
-    let total: f32 = s.iter().sum();
-    s.iter_mut().for_each(|x| *x /= total);
+/// Cards by increasing strength.
+fn by_strength(h: &Hand) -> Vec<Card> {
+    let mut out = h.to_vec();
+    out.sort_by_key(|c| c.strength());
+    out
+}
+
+/// What the endgame solver needs to know about the table.
+pub fn seen(p: &Public, table: &Table) -> Seen {
+    let l = p.trick_winner(0).unwrap_or(0);
+    Seen { second: [table[1][l], table[1][1 - l]], third: table[2][p.leader as usize] }
 }
 
 /// Whether the rules let the player to act make this call.
