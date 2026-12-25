@@ -49,13 +49,18 @@ onmessage = async ({ data: { id, kind, question, name } }) => {
     // Loading another score in the meantime would have replaced this one.
     if (book !== name) await open(name);
     if (!wasm.ask(...put(text.encode(question)), 1)) return reply('done', result());
-    let shown = 0;
+    let shown = 0, early = performance.now() + 700;
     for (;;) {
       const progress = wasm.work();
       if (progress >= 1) return reply('done', result());
       if (performance.now() - shown > 80) {
         shown = performance.now();
         reply('progress', progress);
+        if (shown > early && wasm.preview()) {
+          reply('early', result());
+          // Looking takes a moment, so do it less and less often.
+          early = performance.now() + 5 * (performance.now() - shown) + 700;
+        }
         await pause();
         if (job !== id) return;
       }

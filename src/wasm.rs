@@ -128,13 +128,20 @@ pub extern "C" fn look(at: *mut u8, len: usize) {
 pub extern "C" fn ask(at: *mut u8, len: usize, effort: f32) -> u32 {
     let text = String::from_utf8(claim(at, len)).unwrap_or_default();
     let a = app();
+    let question = parse(&text);
+    if let (Some(s), Ok(q)) = (&mut a.session, &question) {
+        if q.view().is_ok_and(|v| !v.declare) && s.go_on(q) {
+            return 1;
+        }
+    }
     a.session = None;
     let Some(book) = a.book else {
         a.out = error("The strategy for this score has not loaded.".into());
         return 0;
     };
-    match parse(&text).and_then(|q| Session::new(a.shared, a.equity.clone(), book, q, effort)) {
-        Ok(s) => {
+    match question.and_then(|q| Session::new(a.shared, a.equity.clone(), book, q, effort)) {
+        Ok(mut s) => {
+            s.think_ahead();
             a.session = Some(s);
             1
         }
@@ -151,7 +158,23 @@ pub extern "C" fn work() -> f32 {
     let a = app();
     let Some(s) = &mut a.session else { return 1.0 };
     let progress = s.work();
-    if let Some(answer) = s.answer() {
+    if let Some(answer) = s.answer().cloned() {
+        a.out = describe(s, &answer);
+    }
+    progress
+}
+
+/// Puts an early answer in `result` and returns 1, if there is one.
+#[no_mangle]
+pub extern "C" fn preview() -> u32 {
+    let a = app();
+    let Some(s) = &mut a.session else { return 0 };
+    let Some(answer) = s.preview() else { return 0 };
+    a.out = describe(s, &answer);
+    1
+}
+
+fn describe(s: &Session, answer: &Answer) -> String {
         let one = |m: &Move, p: f32, cost: f32| {
             let (kind, cards) = match m {
                 Move::Card(c) => {
@@ -176,13 +199,11 @@ pub extern "C" fn work() -> f32 {
         };
         let (holds, envido) = s.opponent();
         let holds: Vec<String> = holds.iter().map(|h| format!("{h:.4}")).collect();
-        a.out = format!(
+        format!(
             "{{\"kind\":\"{kind}\",\"moves\":[{moves}],\"live\":{},\"holds\":[{}],\"envido\":{envido:.2}}}",
             s.solved_live(),
             holds.join(",")
-        );
-    }
-    progress
+        )
 }
 
 #[no_mangle]

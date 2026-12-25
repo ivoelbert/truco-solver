@@ -16,13 +16,14 @@ let last = 0;
 worker.onmessage = ({ data: { id, type, value } }) => {
   const w = waiting.get(id);
   if (type === 'progress') return w?.progress?.(value);
+  if (type === 'early') return w?.early?.(value);
   waiting.delete(id);
   w?.done(value);
 };
 worker.onerror = () => { $('#panel').innerHTML = '<p class="error">The solver could not start in this browser.</p>'; };
-const send = (kind, extra, progress) => new Promise(done => {
+const send = (kind, extra, progress, early) => new Promise(done => {
   const id = ++last;
-  waiting.set(id, { done, progress });
+  waiting.set(id, { done, progress, early });
   worker.postMessage({ id, kind, ...extra });
 });
 
@@ -126,7 +127,11 @@ async function draw() {
   if (seen.error) return void (panel.innerHTML = `<p class="error">${seen.error}</p>`);
   if (seen.over) return drawOver(panel);
   if (seen.declare) return drawDeclare(panel);
-  if (!seen.mine) return drawTheirs(panel);
+  if (!seen.mine) {
+    drawTheirs(panel);
+    // Think ahead in the meantime.
+    return void send('ask', { question: question(), name: seats().join('-') });
+  }
   await drawAdvice(panel, now);
 }
 
@@ -189,9 +194,16 @@ async function drawAdvice(panel, now) {
   panel.innerHTML = '<h2>Your move</h2><progress max="1" value="0" aria-label="Solving"></progress>';
   const r = await send('ask', { question: question(), name: seats().join('-') }, p => {
     if (now === turn) panel.querySelector('progress').value = p;
+  }, r => {
+    if (now === turn) showMoves(panel, r, panel.querySelector('progress').value);
   });
   if (now !== turn) return;
   if (r.error) return void (panel.innerHTML = `<p class="error">${r.error}</p>`);
+  showMoves(panel, r);
+}
+
+function showMoves(panel, r, progress) {
+  const open = panel.querySelector('details')?.open;
   const known = r.moves.map(m => m.move);
   const other = view.calls.filter(c => !known.includes(c));
   const rows = r.moves.slice().sort((a, b) => b.p - a.p || a.cost - b.cost).map(m => {
@@ -203,9 +215,10 @@ async function drawAdvice(panel, now) {
       <span class="pct">${percent(m.p)}</span><span class="cost">${cost}</span></button>`;
   }).join('');
   panel.innerHTML = `<h2>Your move</h2><p class="hint">${r.kind === 'unknown' ? 'The solution does not cover this unusual situation.' : 'Pick what you did to continue.'}</p>
+    ${progress === undefined ? '' : `<progress max="1" value="${progress}" aria-label="Solving"></progress><p class="hint">First estimate, getting more precise…</p>`}
     <div class="moves">${rows}</div>
     ${other.length ? `<div class="calls">${other.map(c => `<button type="button" data-call="${c}">${callName(c)}</button>`).join('')}</div><p class="note">Allowed, but never better than the moves above.</p>` : ''}
-    <details><summary>What your opponent may have</summary>
+    <details ${open ? 'open' : ''}><summary>What your opponent may have</summary>
       <p>Average envido ${r.envido.toFixed(0)}. Chance of still holding each card:</p>
       <div class="holds">${r.holds.map((h, i) => `<div><span>${STRENGTHS[i]}</span><span>${percent(h)}</span></div>`).reverse().join('')}</div>
     </details>`;

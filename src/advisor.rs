@@ -8,9 +8,10 @@ use crate::classes::{Classes, Holding, NONE, STRENGTHS};
 use crate::endgame::real::{RealEndgame, Seen};
 use crate::endgame::{F, L};
 use crate::envido::Call;
-use crate::first_trick::{cost_from_byte, endgame_of, spot, Settings, Shared, Solver};
+use crate::first_trick::{canonical, cost_from_byte, endgame_of, spot, Settings, Shared, Solver};
 use crate::public::{Act, Envido, Equity, Public};
 use crate::response::{split_equal, Table};
+use crate::sweep;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -67,7 +68,17 @@ pub struct Question {
 pub struct Book {
     nodes: HashMap<u64, (u8, [u16; 2], Vec<u8>)>,
     led: HashMap<u64, u8>,
+    /// What hands are worth where the stored part ends, by player.
+    doors: HashMap<[u8; 12], [Option<Door>; 2]>,
+    step: f32,
     pub gap: f32,
+}
+
+/// What hands are worth, with hands as in `first_trick::Worth` but in the order of
+/// `sweep::similar`.
+struct Door {
+    hands: (u8, u16, u16),
+    steps: Vec<u16>,
 }
 
 impl Book {
@@ -96,11 +107,46 @@ impl Book {
             nodes.insert(key, (actions, range, take(size)?.to_vec()));
             led.insert(key, lead);
         }
-        Some(Book { nodes, led, gap })
+        let mut doors = HashMap::new();
+        let step = f32::from_le_bytes(take(4)?.try_into().ok()?);
+        for _ in 0..u16::from_le_bytes(take(2)?.try_into().ok()?) {
+            let key = take(12)?.try_into().ok()?;
+            let mut door = [None, None];
+            for d in &mut door {
+                if take(1)? == [0] {
+                    continue;
+                }
+                let head = take(5)?;
+                let [lo, hi] = [1, 3].map(|i| u16::from_le_bytes([head[i], head[i + 1]]));
+                let mut steps = Vec::with_capacity(hi.checked_sub(lo)? as usize);
+                let mut last = 0i32;
+                for _ in lo..hi {
+                    last = match take(1)?[0] as i8 {
+                        i8::MIN => u16::from_le_bytes(take(2)?.try_into().ok()?) as i32,
+                        d => last + d as i32,
+                    };
+                    steps.push(last as u16);
+                }
+                *d = Some(Door { hands: (head[0], lo, hi), steps });
+            }
+            doors.insert(key, door);
+        }
+        Some(Book { nodes, led, doors, step, gap })
     }
 
     fn knows(&self, p: &Public) -> bool {
         self.nodes.get(&p.early_key()).is_some_and(|n| n.0 as usize == p.actions().len())
+    }
+
+    /// A player's chance to win the match with each hand, where the stored part ends. The
+    /// hands are those of `first_trick::Worth`.
+    fn door(&self, c: &Classes, p: &Public, player: usize) -> Option<((u8, u16, u16), Vec<f32>)> {
+        let door = self.doors.get(&sweep::door_key(&canonical(p)))?[player].as_ref()?;
+        let mut values = vec![0.0; door.steps.len()];
+        for (i, &x) in sweep::similar(c, door.hands).into_iter().zip(&door.steps) {
+            values[i] = x as f32 * self.step;
+        }
+        Some((door.hands, values))
     }
 
     /// Fills in the strategy and returns whether it is known. With `cost`, fills in what
@@ -195,6 +241,8 @@ pub struct Session<'a> {
     /// Only for measuring: solve for both players, and keep track of who can really hold
     /// what when both follow the advice, without the doubt that goes into `weights`.
     observing: Option<[Vec<f32>; 2]>,
+    /// Solve what comes next even while the opponent is thinking.
+    ahead: bool,
     answer: Option<Answer>,
 }
 
@@ -210,6 +258,8 @@ enum Stage<'a> {
 const MIDDLE: u32 = 200;
 const MIDDLE_OPEN: u32 = 60;
 const LATE: u32 = 150;
+/// Enough for a first impression.
+const EARLY: u32 = 40;
 
 impl<'a> Session<'a> {
     /// `effort` scales how long to solve for; 1 is the normal amount.
@@ -240,6 +290,7 @@ impl<'a> Session<'a> {
             stage: Stage::Replay,
             effort,
             observing: None,
+            ahead: false,
             answer: None,
             question,
         };
@@ -420,6 +471,35 @@ impl<'a> Session<'a> {
         self.answer = None;
     }
 
+    /// Solves what comes next even when it is the opponent's turn.
+    pub fn think_ahead(&mut self) {
+        self.ahead = true;
+    }
+
+    /// Moves on to a question that continues this one, if it does.
+    pub fn go_on(&mut self, q: &Question) -> bool {
+        let old = &self.question;
+        let same = (old.score, old.me, old.hand) == (q.score, q.me, q.hand)
+            && q.events.starts_with(&old.events)
+            && old.pointless_raise() == q.pointless_raise();
+        if same {
+            self.question = q.clone();
+            self.answer = None;
+        }
+        same
+    }
+
+    /// The answer so far, while the one asked about is still being solved.
+    pub fn preview(&mut self) -> Option<Answer> {
+        let iterations = match &self.stage {
+            Stage::Replay => 0,
+            Stage::Middle(s, _) => s.iterations,
+            Stage::Late(l) => l.iterations,
+        };
+        let asked = self.next == self.question.events.len() && self.now.to_act() == self.question.me;
+        (asked && iterations >= EARLY).then(|| self.advise())
+    }
+
     /// Follows a hand for measuring instead of advising. Every decision can then be looked
     /// up with [`Strategy`](crate::response::Strategy).
     pub fn observe(&mut self) {
@@ -451,9 +531,10 @@ impl<'a> Session<'a> {
             let last = self.next == self.question.events.len();
             let mine = p.to_act() == self.question.me;
             // Solve ahead only if some decision depends on it.
-            let needed = !last || mine || self.observing.is_some();
+            let needed = !last || mine || self.ahead || self.observing.is_some();
             if needed && p.trick > 0 && !matches!(self.stage, Stage::Late(_)) {
-                self.stage = Stage::Late(Box::new(self.late()));
+                let late = self.late();
+                self.stage = Stage::Late(Box::new(late));
                 return None;
             }
             let solved = match self.stage {
@@ -622,39 +703,61 @@ impl<'a> Session<'a> {
         (p.payoff(&self.equity, 0) + p.payoff(&self.equity, 1)) / 2.0
     }
 
-    fn middle(&self) -> Solver<'a> {
-        let c = &self.shared.classes;
-        let by_class = [0, 1].map(|q| {
-            let mut w = vec![0.0; c.len()];
-            c.hands.iter().zip(&self.weights[q]).for_each(|((_, k), x)| w[*k as usize] += x);
-            w
-        });
-        let settings = Settings {
-            refresh: 1e-3,
-            branch: 1e-4,
-            own_above: 1e-3,
-            own_megabytes: 250,
-            slip: 0.002,
-            ..Settings::default()
-        };
-        Solver::from_middle(
-            self.shared,
-            self.equity.clone(),
-            &self.now,
-            [&by_class[0], &by_class[1]],
-            settings,
-        )
+    /// The hands to expect from each player. Without knowing what the opponent's hands were
+    /// `worth`, be ready for unlikely ones too.
+    fn ranges(&self, worth: bool) -> [Vec<f32>; 2] {
+        let mut out = self.weights.clone();
+        if !worth {
+            let w = &mut out[1 - self.question.me];
+            let some = w.iter().filter(|w| **w > 0.0).count() as f32;
+            let extra = 0.1 * w.iter().sum::<f32>() / some;
+            w.iter_mut().filter(|w| **w > 0.0).for_each(|w| *w += extra);
+        }
+        out
     }
 
-    fn late(&self) -> RealEndgame {
+    fn middle(&self) -> Solver<'a> {
+        let c = &self.shared.classes;
+        let opponent = 1 - self.question.me;
+        let door = self.book.door(c, &self.now, opponent);
+        let weights = self.ranges(door.is_some());
+        let by_class = [0, 1].map(|q| {
+            let mut w = vec![0.0; c.len()];
+            c.hands.iter().zip(&weights[q]).for_each(|((_, k), x)| w[*k as usize] += x);
+            w
+        });
+        let settings = Settings { own_above: 1e-4, own_megabytes: 250, ..Settings::default() };
+        let weights = [&by_class[0][..], &by_class[1][..]];
+        let mut out = Solver::from_middle(self.shared, self.equity.clone(), &self.now, weights, settings);
+        if let Some(((led, lo, _), values)) = door {
+            out.protect(opponent, |k| {
+                let i = if led == NONE {
+                    k as usize
+                } else {
+                    c.with[led as usize].partition_point(|&(x, ..)| x < k)
+                };
+                values[i - lo as usize]
+            });
+        }
+        out
+    }
+
+    fn late(&mut self) -> RealEndgame {
+        let opponent = 1 - self.question.me;
+        // What the opponent's cards were worth when the first trick ended.
+        let worth = match &mut self.stage {
+            Stage::Middle(s, _) => s.endgame_worth(&self.now, opponent),
+            _ => self.book.door(&self.shared.classes, &self.now, opponent).map(|(_, values)| values),
+        };
         let c = &self.shared.classes;
         let p = &self.now;
         let leader = p.leader as usize;
         let first = self.table(self.next)[0].map(|x| x.expect("the first trick is over"));
+        let weights = self.ranges(worth.is_some());
         let hands = [L, F].map(|side| {
             let player = if side == L { leader } else { 1 - leader };
             let (own, other) = (first[player], first[1 - player]);
-            let known = c.hands.iter().zip(&self.weights[player]);
+            let known = c.hands.iter().zip(&weights[player]);
             known
                 .filter(|((h, _), &w)| w > 0.0 && h.contains(&own) && !h.contains(&other))
                 .map(|((h, _), &w)| {
@@ -663,11 +766,18 @@ impl<'a> Session<'a> {
                 })
                 .collect()
         });
-        let (mut shape, pay) = endgame_of(p, &self.equity, self.center(), false);
+        let (mut shape, pay) = endgame_of(p, &self.equity, self.center());
         if self.question.pointless_raise() {
             shape.max_raise = [3, 3];
         }
-        RealEndgame::new(shape, pay, hands)
+        let mut out = RealEndgame::new(shape, pay, hands);
+        if let Some(worth) = worth {
+            let center = if opponent == 0 { self.center() } else { 1.0 - self.center() };
+            out.protect((opponent != leader) as usize, |pair| {
+                worth[c.pair(pair[0].strength(), pair[1].strength()).unwrap()] - center
+            });
+        }
+        out
     }
 
     /// Match equity each action gives up against the best one.

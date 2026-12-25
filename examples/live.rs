@@ -39,20 +39,21 @@ fn main() {
             continue;
         }
         dealt += 1;
-        // Both players get the same advice for the same hand, so one session serves both.
-        let q = Question { score, me: 0, hand: deal[0], events: vec![] };
-        let mut table = Session::new(&shared, equity.clone(), &book, q, effort).unwrap();
-        table.observe();
+        // Each player follows their own advice.
+        let mut tables = [0, 1].map(|me| {
+            let q = Question { score, me, hand: deal[me], events: vec![] };
+            let mut table = Session::new(&shared, equity.clone(), &book, q, effort).unwrap();
+            table.observe();
+            table
+        });
         let mut played: [Vec<Card>; 2] = Default::default();
-        let mut over = false;
-        loop {
-            while table.work() < 1.0 {}
-            if matches!(table.answer(), Some(Answer::Over)) {
-                over = true;
+        let now = loop {
+            for table in &mut tables {
+                while table.work() < 1.0 {}
             }
-            let now = *table.situation(0).0;
-            if over || now.trick > 0 {
-                break;
+            let now = *tables[0].situation(0).0;
+            if now.trick > 0 || tables[0].answer() == Some(&Answer::Over) {
+                break now;
             }
             let who = now.to_act();
             let mut held = Holding::new(&shared.classes, shared.classes.class_of(&deal[who]));
@@ -64,7 +65,7 @@ fn main() {
                 held = held.without(slot);
             }
             let mut s = [0.0; 8];
-            table.with_suits(&now, &held, &cards, &Default::default(), &mut s);
+            tables[who].with_suits(&now, &held, &cards, &Default::default(), &mut s);
             let acts = now.actions();
             let mut x = s.iter().sum::<f32>() * (random() % 1_000_000) as f32 / 1e6;
             let mut options = (0..acts.len()).filter(|&a| s[a] > 0.0);
@@ -89,21 +90,22 @@ fn main() {
                 let [m, p] = deal.map(|h| envido_score(&h));
                 next.push(Event::Declare(m, (p > m).then_some(p)));
             }
-            table.follow(&next);
-        }
+            tables.iter_mut().for_each(|t| t.follow(&next));
+        };
         let mut gain = 0.0;
-        if !over {
-            let r = Responder {
-                classes: &shared.classes,
-                equity: &equity,
-                strategy: &table,
-                suits: true,
-                first_trick_only: false,
-            };
+        if now.trick > 0 {
             // Either player could be the perfect one.
             for (me, hand) in deal.iter().enumerate() {
-                let (now, theirs) = table.situation(1 - me);
-                let v = r.from(now, me, hand, [&played[0], &played[1]], theirs);
+                let adviser = &tables[1 - me];
+                let r = Responder {
+                    classes: &shared.classes,
+                    equity: &equity,
+                    strategy: adviser,
+                    suits: true,
+                    first_trick_only: false,
+                };
+                let theirs = adviser.situation(1 - me).1;
+                let v = r.from(&now, me, hand, [&played[0], &played[1]], theirs);
                 gain += (v.best - v.own) / point / 2.0;
             }
         }
