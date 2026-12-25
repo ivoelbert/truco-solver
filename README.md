@@ -1,6 +1,8 @@
 # truco-solver
 
 A game-theory optimal (GTO) solver for 1v1 Argentine truco: to 30 points, no flor.
+**[Use it in your browser](https://ivoelbert.github.io/truco-solver/).**
+
 Give it the match score, your cards and what has happened, and it says how often to make
 each move and what the other moves would cost you.
 
@@ -75,9 +77,19 @@ backwards from 29-29, and each one uses the results of the later ones.
 
 ## How good it is
 
-Still being measured: the first complete run over all scores is in progress. At 28-28, a
-perfect opponent on the real deck gains 0.4% of match-winning chance per hand, about 0.02
-points.
+The yardstick is how much the best possible counter-strategy would gain, with the solver's
+strategy fixed and known. At a true equilibrium that is zero.
+
+| | Points per hand |
+|---|---|
+| First trick, typical score | 0.02 |
+| First trick, worst scores | about 0.2 |
+| Whole hand on the real deck, at 28-28 | about 0.02 |
+
+The first two come from the solver's own model of the game. The last is from an
+independent check with real cards (`examples/exploit.rs`), so far only at that score.
+
+Differences between moves under 0.3% of match-winning chance are within the error.
 
 ## Simplifications
 
