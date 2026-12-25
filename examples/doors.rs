@@ -30,11 +30,12 @@ fn main() {
     }
     let rare: f32 = a[4].parse().unwrap();
     for its in a[3].split(',') {
-        for (safe, late) in [(true, None), (false, None), (true, Some(Resolve::Safe)), (false, Some(Resolve::Plain(0.003)))] {
-            if late.is_some() && a.len() < 7 { continue; }
+        for ceiling in a[6].split(',').map(|x| x.parse::<f32>().unwrap()) {
+            let safe = ceiling < 5.0;
+            let late: Option<Resolve> = None;
             let t = Instant::now();
-            let (before, after, n) = s.door_gap(its.parse().unwrap(), safe, late, rare, a[5].parse().unwrap());
-            println!("  {its} its safe {safe} {late:?}: before {:.4} after {:.4} points, {n} solves, {:.0?}", before / point, after / point, t.elapsed());
+            let (before, after, n) = s.door_gap(its.parse().unwrap(), safe, late, rare, a[5].parse().unwrap(), ceiling);
+            println!("  {its} its ceiling {ceiling}: before {:.4} after {:.4} points, {n} solves, {:.0?}", before / point, after / point, t.elapsed());
         }
     }
 }

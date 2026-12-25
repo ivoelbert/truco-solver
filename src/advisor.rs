@@ -259,7 +259,7 @@ const MIDDLE: u32 = 200;
 const MIDDLE_OPEN: u32 = 60;
 const LATE: u32 = 150;
 /// Enough for a first impression.
-const EARLY: u32 = 40;
+const EARLY: u32 = 16;
 
 impl<'a> Session<'a> {
     /// `effort` scales how long to solve for; 1 is the normal amount.

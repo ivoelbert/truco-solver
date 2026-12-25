@@ -175,7 +175,7 @@ pub fn encode(s: &mut Solver, value: f32, early: f32, outcomes: &Outcomes) -> Ve
     }
     // What hands are worth where the stored part ends.
     let c = &s.shared.classes;
-    let step = s.point() / 50.0;
+    let step = s.point() / 40.0;
     out.extend(step.to_le_bytes());
     let known = |w: &Worth, p: usize| w.chance[p] > RARELY && !w.values[p].is_empty();
     let doors: Vec<_> = s.worths().iter().filter(|w| known(w, 0) || known(w, 1)).collect();
@@ -212,7 +212,7 @@ pub fn encode(s: &mut Solver, value: f32, early: f32, outcomes: &Outcomes) -> Ve
 
 /// Situations that the other player allows less often than this are left out, as they
 /// give nobody much to gain.
-const RARELY: f32 = 3e-4;
+const RARELY: f32 = 1e-3;
 
 /// Positions in a list of hands, as in [`Worth::hands`], with similar ones side by side.
 pub fn similar(c: &Classes, (led, lo, hi): (u8, u16, u16)) -> Vec<usize> {

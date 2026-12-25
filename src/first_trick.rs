@@ -460,6 +460,7 @@ pub struct Settings {
     pub slip: f32,
     /// Tell apart every declared envido score. Only for solving one that is known.
     pub exact: bool,
+    pub ceiling: f32,
 }
 
 impl Default for Settings {
@@ -473,6 +474,7 @@ impl Default for Settings {
             threads: 1,
             slip: 0.002,
             exact: false,
+            ceiling: 1.0,
         }
     }
 }
@@ -1436,12 +1438,17 @@ impl<'a> Solver<'a> {
         self.noted = Some(HashMap::new());
         let own = self.up(Pass::Follow);
         let noted = self.noted.take();
+        let played: Vec<[Vec<f32>; 2]> = doors
+            .iter()
+            .map(|door| if let Next::Node(id) = door { [0, 1].map(|p| self.node_worth(*id, p)) } else { Default::default() })
+            .collect();
         let best = [0, 1].map(|p| {
             let gain = self.up(Pass::Best(p))[p];
-            // Worth is against a perfect answer, so that nothing better is on offer.
-            for (door, to) in doors.iter().zip(&mut worth) {
+            let ceiling = self.settings.ceiling;
+            for ((door, to), played) in doors.iter().zip(&mut worth).zip(&played) {
                 if let Next::Node(id) = door {
                     to.values[p] = self.node_worth(*id, p);
+                    to.values[p].iter_mut().zip(&played[p]).for_each(|(b, own)| *b = own + ceiling * (*b - own));
                     let n = &self.nodes[*id as usize];
                     to.chance[p] = self.reach[n.reach[1 - p]..][..n.hands[1 - p].len()].iter().sum();
                 }
@@ -1658,7 +1665,8 @@ impl<'a> Solver<'a> {
     /// What a perfect opponent gains over the whole hand if the first trick is solved again
     /// once the envido is settled, as the app does: `(before, after, doors solved)`.
     /// Doors that see less than `rare` of the play keep their stored values.
-    pub fn door_gap(&mut self, iterations: u32, safe: bool, late: Option<Resolve>, rare: f32, limit: f64) -> (f64, f64, usize) {
+    pub fn door_gap(&mut self, iterations: u32, safe: bool, late: Option<Resolve>, rare: f32, limit: f64, ceiling: f32) -> (f64, f64, usize) {
+        self.settings.ceiling = ceiling;
         self.measure(20);
         std::mem::swap(&mut self.regret, &mut self.average);
         let own: f32 = self.up(Pass::Follow).iter().sum();
@@ -1738,11 +1746,17 @@ impl<'a> Solver<'a> {
             self.up(Pass::Best(p));
             self.up_from(Pass::BestEarly(p), &HashMap::new())[p]
         });
-        let after = [0, 1].map(|p| {
+        let mut after = [[0.0; 2]; 3];
+        for (which, after) in after.iter_mut().enumerate() {
+        *after = [0, 1].map(|p| {
             self.up(Pass::Best(p));
             let center = self.center_for(p);
             let mut sums: HashMap<u32, HashMap<u16, (f32, f32)>> = HashMap::new();
             for (id, _, best) in found.lock().unwrap().iter().filter(|f| f.1 == p) {
+                let accepted = matches!(self.publics[*id as usize].envido, Envido::Accepted { .. });
+                if which == 1 && accepted || which == 2 && !accepted {
+                    continue;
+                }
                 let to = sums.entry(*id).or_default();
                 for &(k, v, m) in best {
                     let to = to.entry(k).or_default();
@@ -1771,11 +1785,14 @@ impl<'a> Solver<'a> {
             }
             self.up_from(Pass::BestEarly(p), &fixed)[p]
         });
+        }
         std::mem::swap(&mut self.regret, &mut self.average);
         let gain = |x: [f32; 2]| (x[0] + x[1] - own) as f64 / 2.0;
         let done = next.into_inner().min(jobs.len());
         println!("  {done} of {} situations solved; the next is reached {:?}", jobs.len(), jobs.get(done).map(|j| j.4));
-        (gain(before), gain(after), done)
+        let point = self.point() as f64;
+        println!("  refused only {:.4}, accepted only {:.4}", gain(after[1]) / point, gain(after[2]) / point);
+        (gain(before), gain(after[0]), done)
     }
 
     /// Like `up` over the stored part only, leaving the values of all other nodes alone.
