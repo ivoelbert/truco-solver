@@ -474,7 +474,7 @@ impl Default for Settings {
             threads: 1,
             slip: 0.002,
             exact: false,
-            ceiling: 1.0,
+            ceiling: 0.5,
         }
     }
 }

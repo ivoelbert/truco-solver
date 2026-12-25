@@ -16,6 +16,9 @@ pub struct Gate {
     reach: Vec<f32>,
     /// Regrets for playing on and for not.
     regret: Vec<[f32; 2]>,
+    /// Part of the range that always plays on.
+    stay: f32,
+    range: Vec<f32>,
 }
 
 impl Gate {
@@ -25,13 +28,15 @@ impl Gate {
         let total: f32 = range.iter().sum();
         let each = SPREAD * total / range.iter().filter(|r| **r > 0.0).count().max(1) as f32;
         let reach = range.iter().map(|&r| if r > 0.0 { r * (1.0 - SPREAD) + each } else { 0.0 });
-        Gate { old, reach: reach.collect(), regret: vec![[0.0; 2]; range.len()] }
+        let stay = std::env::var("STAY").map_or(0.5, |s| s.parse().unwrap());
+        Gate { old, reach: reach.collect(), regret: vec![[0.0; 2]; range.len()], stay, range: range.to_vec() }
     }
 
     /// How likely each hand is to be there and to play on.
     pub fn reach(&self) -> impl Iterator<Item = f32> + '_ {
         // Never quite 0, so that the solver keeps learning how to play every hand.
-        self.reach.iter().zip(&self.regret).map(|(reach, r)| reach * on(r).max(1e-3))
+        let free = 1.0 - self.stay;
+        self.reach.iter().zip(&self.regret).zip(&self.range).map(move |((reach, r), range)| free * reach * on(r).max(1e-3) + self.stay * range)
     }
 
     /// Takes in what playing on turned out to be worth.
