@@ -13,7 +13,7 @@ export BIN=$W/target/release WORK=$W/work
 mkdir out
 for h in x y; do
   if [ -f work/jobs/$k-$h.sh ]; then
-    ( taskset -c $([ $h = x ] && echo 0 || echo 1) timeout 3300 bash work/jobs/$k-$h.sh > out/$k-$h.txt 2>&1 || echo "failed: $?" >> out/$k-$h.txt ) &
+    ( $([ -f work/jobs/$k-y.sh ] && echo taskset -c $([ $h = x ] && echo 0 || echo 1)) timeout 3300 bash work/jobs/$k-$h.sh > out/$k-$h.txt 2>&1 || echo "failed: $?" >> out/$k-$h.txt ) &
   fi
 done
 wait

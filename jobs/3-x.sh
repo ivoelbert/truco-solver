@@ -1,1 +1,1 @@
-$BIN/examples/merge $WORK 22-16 merge 480 60
+$BIN/examples/doors $WORK 0-0 500 200 1e-3 1200 | sed -u /above/d
