@@ -234,6 +234,12 @@ impl Shared {
     }
 }
 
+/// How much match equity a hand of one point moves.
+fn swing(equity: &Equity, score: [u8; 2]) -> f32 {
+    let p = Public::new(score);
+    (p.payoff(equity, 0) - p.payoff(equity, 1)).max(1e-6)
+}
+
 /// Later iterations are closer to the solution, so they count for more.
 fn average_weight(iteration: u32) -> f32 {
     (iteration as f32 / 100.0).powi(3)
@@ -1026,6 +1032,11 @@ impl<'a> Solver<'a> {
     ) -> Self {
         // Both solvers are in memory for a moment, so free whatever is not carried over.
         old.leaves.iter_mut().for_each(|l| l.reach = Default::default());
+        // Regrets are in match equity. A point can be worth many times less at the new
+        // score, and unscaled regrets would then take forever to overcome.
+        // Shrinking them further lets what is learned here take over sooner.
+        let shrink = 0.3 * swing(&equity, score) / swing(&old.equity, old.score);
+        old.scale_regrets(shrink);
         (old.reach, old.value, old.noted) = (vec![], vec![], None);
         let learned = Spill::new([
             std::mem::take(&mut old.regret),
@@ -1038,6 +1049,14 @@ impl<'a> Solver<'a> {
         let weight = (0..planned).map(average_weight).sum::<f32>() * trust;
         s.adopt(old, learned.expect("room for a temporary file"), weight);
         s
+    }
+
+    fn scale_regrets(&mut self, by: f32) {
+        let own = self.leaves.iter_mut().filter_map(|l| l.own.as_mut());
+        let tables = own.chain(&mut self.memory.tables).map(|t| &mut t.0);
+        for x in tables.chain([&mut self.regret, &mut self.total]).flatten() {
+            *x *= by;
+        }
     }
 
     /// Empties shared tables that no endgame of this score uses.
@@ -1075,23 +1094,9 @@ impl<'a> Solver<'a> {
                     self.own_bytes += own.0.len() * 4;
                     n.own = Some(own);
                 }
-                n.value = std::mem::take(&mut o.value);
+                // Values stay behind: they belong to the old score, and branches that are
+                // rarely visited would go on using them for a long time.
                 n.weight = o.weight;
-                n.visits = o.visits;
-                n.pending = 0.0;
-            }
-        }
-        let before: HashMap<Public, u32> = old
-            .node_ids
-            .iter()
-            .filter_map(|(p, &id)| old.nodes[id as usize].gate.map(|g| (key(p), g)))
-            .collect();
-        for (p, &id) in &self.node_ids {
-            let (Some(g), Some(&o)) = (self.nodes[id as usize].gate, before.get(&key(p))) else { continue };
-            let (g, o) = (&mut self.gates[g as usize], &mut old.gates[o as usize]);
-            if [0, 1].iter().all(|&p| g.value[p].len() == o.value[p].len()) {
-                g.value = std::mem::take(&mut o.value);
-                g.pending = 0.0;
             }
         }
     }

@@ -96,8 +96,7 @@ fn ask(args: &[String]) -> Res<()> {
     let events = events.iter().map(|e| e.parse()).collect::<Res<_>>()?;
     let dir = std::path::Path::new(dir);
     let equity = std::sync::Arc::new(sweep::load_equity(dir)?);
-    let nearest = sweep::nearest_solved(score);
-    let bytes = std::fs::read(sweep::file(dir, nearest)).map_err(|e| format!("{nearest:?}: {e}"))?;
+    let bytes = std::fs::read(sweep::file(dir, score)).map_err(|e| format!("{score:?}: {e}"))?;
     let book = Book::parse(&bytes).ok_or("damaged file")?;
     let shared = truco_solver::first_trick::Shared::new();
     let start = Instant::now();

@@ -21,7 +21,7 @@ fn main() {
     let wanted: usize = args[1].parse().unwrap();
     while hands < wanted {
         let score = [random(30) as u8, random(30) as u8];
-        let Ok(bytes) = std::fs::read(sweep::file(dir, sweep::nearest_solved(score))) else { continue };
+        let Ok(bytes) = std::fs::read(sweep::file(dir, score)) else { continue };
         let book = Book::parse(&bytes).expect("a readable file");
         hands += 1;
         let mut deck = full_deck();
