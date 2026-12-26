@@ -44,7 +44,7 @@ fn check(first: [&str; 2], hands: [[&str; 3]; 2], limit: f64) {
             })
             .collect()
     });
-    let (shape, pay) = endgame_of(&p, &equity, 0.5, false);
+    let (shape, pay) = endgame_of(&p, &equity, 0.5);
     let mut solved = Late(RealEndgame::new(shape, pay, pairs));
     solved.0.run(200);
     let own = solved.0.quality().1;

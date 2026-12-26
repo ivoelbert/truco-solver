@@ -6,6 +6,8 @@
 use super::{Builder, Edge, Node, Payoff, Shape, Spot, F, L};
 use crate::cards::Card;
 use crate::classes::NONE;
+use crate::gate::Gate;
+use crate::rows::*;
 use std::collections::HashMap;
 
 const W: usize = 40;
@@ -65,65 +67,39 @@ struct Memory {
 pub struct RealEndgame {
     table: Table,
     memory: Memory,
+    /// The player it protects against, how, and their real range.
+    gate: Option<(usize, Gate, Vec<Row>)>,
     pub iterations: u32,
 }
 
-fn sum(r: &Row) -> f32 {
-    let mut lanes = [0.0; 8];
-    for r in r.chunks_exact(8) {
-        lanes.iter_mut().zip(r).for_each(|(l, x)| *l += x);
-    }
-    lanes.iter().sum()
-}
-
 fn total(r: &[Row]) -> f32 {
-    r.iter().map(sum).sum()
-}
-
-/// Combines rows card by card. Plain loops, unlike `map`, compile to vector instructions.
-#[inline(always)]
-fn each(out: &mut Row, x: &Row, y: &Row, f: impl Fn(f32, f32, f32) -> f32) {
-    for i in 0..W {
-        out[i] = f(out[i], x[i], y[i]);
-    }
+    r.iter().map(|r| sum(r)).sum()
 }
 
 #[inline(always)]
 fn times(a: &Row, b: &Row) -> Row {
     let mut out = ZERO;
-    each(&mut out, a, b, |_, a, b| a * b);
+    product(&mut out, a, b);
     out
 }
 
 #[inline(always)]
-fn scale(a: &Row, by: f32) -> Row {
+fn scaled(a: &Row, by: f32) -> Row {
     let mut out = ZERO;
-    each(&mut out, a, a, |_, a, _| a * by);
+    scale(&mut out, a, by);
     out
 }
 
+/// `by * (all - row)`: payoffs against everything but one's own card.
 #[inline(always)]
-fn add(out: &mut Row, x: &Row) {
-    each(out, x, x, |o, x, _| o + x);
+fn against(row: &Row, all: f32, by: f32) -> Row {
+    let mut out = ZERO;
+    let (all, by) = (V::splat(all), V::splat(by));
+    each(&mut out, row, row, |_, r, _| by * (all - r));
+    out
 }
 
-#[inline(always)]
-fn add_product(out: &mut Row, x: &Row, y: &Row) {
-    each(out, x, y, |o, x, y| o + x * y);
-}
-
-#[inline(always)]
-fn add_scaled(out: &mut Row, x: &Row, by: f32) {
-    each(out, x, x, |o, x, _| o + x * by);
-}
-
-fn positive(x: f32) -> f32 {
-    if x > 0.0 {
-        x
-    } else {
-        0.0
-    }
-}
+static EVEN: [Row; 2] = [[1.0 / 2.0; W], [1.0 / 3.0; W]];
 
 impl Memory {
     /// The strategy of a row of hands with `k` actions.
@@ -133,9 +109,12 @@ impl Memory {
         let from = &self.rows[at + if learning { 0 } else { 2 * k }..];
         let slip = if learning { slip } else { 0.0 };
         let mut out = [ZERO; ACTIONS];
-        match k {
-            2 => normalize::<2>(from, slip, &mut out),
-            _ => normalize::<3>(from, slip, &mut out),
+        let to = out[..k].as_flattened_mut();
+        let even = &EVEN[k - 2][..];
+        if k == 2 {
+            normalize(from.as_flattened(), to, slip, [even; 2]);
+        } else {
+            normalize(from.as_flattened(), to, slip, [even; 3]);
         }
         out
     }
@@ -163,63 +142,20 @@ impl Memory {
             (0..k).for_each(|a| add_product(&mut out, &values[a], &sigma[a]));
             return out;
         };
-        let rows = &mut self.rows[at..at + 3 * k];
-        match k {
-            2 => learn::<2>(rows, values, sigma, reach, weight),
-            _ => learn::<3>(rows, values, sigma, reach, weight),
+        let rows = self.rows[at..at + 3 * k].as_flattened_mut();
+        let (guess, rest) = rows.split_at_mut(k * W);
+        let (total, average) = rest.split_at_mut(k * W);
+        let to = Learned { guess, total, average };
+        let mut out = ZERO;
+        let [a, b, c] = values;
+        let sigma = sigma.as_flattened();
+        if k == 2 {
+            learn(to, &mut out, [a, b], sigma, [None; 2], reach, weight);
+        } else {
+            learn(to, &mut out, [a, b, c], sigma, [None; 3], reach, weight);
         }
+        out
     }
-}
-
-/// Turns positive weights into probabilities, with occasional slips.
-#[allow(clippy::needless_range_loop)]
-#[inline(never)]
-fn normalize<const K: usize>(from: &[Row], slip: f32, out: &mut [Row; ACTIONS]) {
-    let from: &[Row; K] = from.first_chunk().unwrap();
-    let out: &mut [Row; K] = out.first_chunk_mut().unwrap();
-    let even = 1.0 / K as f32;
-    let (keep, slip) = (1.0 - slip, slip * even);
-    for i in 0..W {
-        let mut total = 0.0;
-        for a in 0..K {
-            total += from[a][i];
-        }
-        let some = total > 1e-25;
-        let scale = keep / if some { total } else { 1.0 };
-        let extra = if some { slip } else { even };
-        for a in 0..K {
-            out[a][i] = from[a][i] * scale + extra;
-        }
-    }
-}
-
-#[inline(never)]
-fn learn<const K: usize>(
-    rows: &mut [Row],
-    values: &[Row; ACTIONS],
-    sigma: &[Row; ACTIONS],
-    reach: &Row,
-    weight: f32,
-) -> Row {
-    let (guess, rest) = rows.split_first_chunk_mut::<K>().unwrap();
-    let (total, average) = rest.split_first_chunk_mut::<K>().unwrap();
-    let average = average.first_chunk_mut::<K>().unwrap();
-    let mut out = ZERO;
-    for a in 0..K {
-        add_product(&mut out, &values[a], &sigma[a]);
-    }
-    for a in 0..K {
-        let (guess, total, average) = (&mut guess[a], &mut total[a], &mut average[a]);
-        let (values, sigma) = (&values[a], &sigma[a]);
-        for i in 0..W {
-            let gain = values[i] - out[i];
-            let new = positive(total[i] + gain);
-            total[i] = new;
-            guess[i] = positive(new + gain);
-            average[i] += reach[i] * weight * sigma[i];
-        }
-    }
-    out
 }
 
 impl Table {
@@ -269,9 +205,7 @@ impl Table {
 
     fn mass1_cards(&self, theirs: &[Row]) -> Row {
         let (all, cards) = (total(theirs), self.by_card(F, theirs));
-        let mut out = ZERO;
-        each(&mut out, &cards, &cards, |_, c, _| all - c);
-        out
+        against(&cards, all, 1.0)
     }
 
     fn lead(&self, m: &mut Memory, id: u32, reach: [&[Row]; 2]) -> [Vec<Row>; 2] {
@@ -297,7 +231,7 @@ impl Table {
                 Edge::Fold => {
                     let u = self.win(me, you, n.stake);
                     let mass = self.mass0(me, reach[you]);
-                    mine.iter_mut().zip(&mass).for_each(|(o, v)| o[a] = scale(v, u));
+                    mine.iter_mut().zip(&mass).for_each(|(o, v)| o[a] = scaled(v, u));
                     let mass = self.mass0(you, &sent(a));
                     theirs.iter_mut().zip(&mass).for_each(|(o, v)| add_scaled(o, v, -u));
                     a += 1;
@@ -358,7 +292,7 @@ impl Table {
                     }
                     Edge::Fold => {
                         let u = self.win(L, F, n.stake);
-                        mine[a] = scale(&self.mass1_cards(two), u);
+                        mine[a] = scaled(&self.mass1_cards(two), u);
                         let back = self.mass1_pairs(&sent, c);
                         theirs.iter_mut().zip(&back).for_each(|(o, v)| add_scaled(o, v, -u));
                     }
@@ -386,7 +320,7 @@ impl Table {
                 Edge::Fold => {
                     let u = self.win(F, L, n.stake);
                     let mass = self.mass1_pairs(one, c);
-                    mine.iter_mut().zip(&mass).for_each(|(o, v)| o[a] = scale(v, u));
+                    mine.iter_mut().zip(&mass).for_each(|(o, v)| o[a] = scaled(v, u));
                     add_scaled(&mut theirs, &self.mass1_cards(&sent(a)), -u);
                     a += 1;
                 }
@@ -407,13 +341,8 @@ impl Table {
                         if let Some(winner) = self.end(c, f) {
                             let u = self.win(F, winner, n.stake);
                             let (all, total) = (all - one[f], sum(&kept));
-                            v = {
-                                let mut v = ZERO;
-                                each(&mut v, one, one, |_, x, _| u * (all - x));
-                                v
-                            };
-                            back = ZERO;
-                            each(&mut back, &kept, &kept, |_, k, _| u * (k - total));
+                            v = against(one, all, u);
+                            back = against(&kept, total, -u);
                         } else {
                             let mut one = *one;
                             one[f] = 0.0;
@@ -481,8 +410,8 @@ impl Table {
                 Edge::Fold => {
                     let u = self.win(player, 1 - player, n.stake);
                     let (all, back) = (sum(reach[1 - me]), sum(&sent));
-                    each(&mut mine[a], reach[1 - me], reach[1 - me], |_, r, _| u * (all - r));
-                    each(&mut theirs, &sent, &sent, |o, s, _| o - u * (back - s));
+                    mine[a] = against(reach[1 - me], all, u);
+                    add(&mut theirs, &against(&sent, back, -u));
                 }
                 Edge::Cards(child) => {
                     // Following: does it beat the lead or not? That is all that matters now.
@@ -550,7 +479,7 @@ impl Table {
                     }
                     Edge::Fold => {
                         let u = self.win(leader, 1 - leader, n.stake);
-                        mine[a] = scale(reply[0], u);
+                        mine[a] = scaled(reply[0], u);
                         add_scaled(&mut mine[a], reply[1], u);
                         for b in &mut back {
                             add_scaled(b, &times(lead, &sigma[a]), -u);
@@ -566,9 +495,9 @@ impl Table {
         if k == 1 {
             // Turn over the last card.
             let [lose, win] = [leader, you].map(|w| self.win(you, w, n.stake));
-            let mut back = scale(reply[0], -lose);
+            let mut back = scaled(reply[0], -lose);
             add_scaled(&mut back, reply[1], -win);
-            return [back, scale(lead, lose), scale(lead, win)];
+            return [back, scaled(lead, lose), scaled(lead, win)];
         }
         let sigma = [0, 1].map(|o| m.open(at + 3 * o * k, k, self.slip));
         let mut mine = [[ZERO; ACTIONS]; 2];
@@ -587,7 +516,7 @@ impl Table {
                 for o in 0..2 {
                     let wins = matches!(edge, Edge::Show) && o == 1;
                     let u = self.win(you, if wins { you } else { leader }, n.stake);
-                    mine[o][a] = scale(lead, u);
+                    mine[o][a] = scaled(lead, u);
                     add_scaled(&mut back, &sent[o], -u);
                 }
             }
@@ -718,7 +647,7 @@ impl RealEndgame {
         }
         let memory =
             Memory { rows: vec![ZERO; end], mode: Mode::Average, note: None, noted: [ZERO; ACTIONS] };
-        RealEndgame { table, memory, iterations: 0 }
+        RealEndgame { table, memory, gate: None, iterations: 0 }
     }
 
     pub fn megabytes(&self) -> usize {
@@ -734,8 +663,28 @@ impl RealEndgame {
     pub fn run(&mut self, iterations: u32) {
         for _ in 0..iterations {
             self.iterations += 1;
-            self.pass(Mode::Learn((self.iterations as f32 / 100.0).powi(3)));
+            if let Some((you, gate, _)) = &self.gate {
+                let reach = self.table.reach[*you].as_flattened_mut();
+                reach.iter_mut().zip(gate.reach()).for_each(|(to, r)| *to = r);
+            }
+            let v = self.pass(Mode::Learn((self.iterations as f32 / 100.0).powi(3)));
+            if let Some((you, gate, range)) = &mut self.gate {
+                gate.learn(v[*you].as_flattened().iter().copied());
+                self.table.reach[*you].copy_from_slice(range);
+            }
         }
+    }
+
+    /// Solves for a strategy against which no pair of this player does better than it did
+    /// before. `worth` is relative to the same center as the payoffs.
+    pub fn protect(&mut self, against: usize, worth: impl Fn([Card; 2]) -> f32) {
+        let t = &self.table;
+        let mut old = t.mass0(against, &t.reach[1 - against]);
+        for (pair, met) in t.pairs[against].iter().zip(old.as_flattened_mut()) {
+            *met *= worth(pair.map(|c| t.deck[c as usize]));
+        }
+        let range = t.reach[against].clone();
+        self.gate = Some((against, Gate::new(range.as_flattened(), old.into_flattened()), range));
     }
 
     /// `(value for L, average gain of a perfect opponent)`, per hand that gets here.
@@ -857,7 +806,7 @@ mod tests {
     fn converges_and_adds_up() {
         for parda in [false, true] {
             let gone: Vec<Card> = ["6e", if parda { "6b" } else { "5b" }].map(|c| c.parse().unwrap()).into();
-            let shape = Shape { parda, stake: 1, right: NONE, max_raise: [3, 3], merge: false };
+            let shape = Shape { parda, stake: 1, right: NONE, max_raise: [3, 3] };
             let mut e = RealEndgame::new(shape, payoff(), [all_pairs(&gone), all_pairs(&gone)]);
             e.run(100);
             let met = |p: usize, e: &RealEndgame, v: &[Row]| -> f32 {

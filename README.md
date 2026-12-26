@@ -53,11 +53,17 @@ Three things bring that down without giving up on real hands or real bets:
 
 1. **Equivalent hands.** Only the strengths of your cards and your envido matter, so the
    9,880 possible hands fall into 1,476 classes. All of them are solved at once.
-2. **Tricks two and three are solved on the spot with the real cards**, suits included,
-   from the hands that each player can still have given everything they did. This takes a
-   few seconds.
-3. **Decisions until the envido is settled are solved in advance** for each match score,
-   with the endgames that follow included in the solution.
+2. **Decisions until the envido is settled are solved in advance** for each match score,
+   with the rest of the hand included in the solution.
+3. **The rest is solved on the spot**, from the hands that each player can still have given
+   everything they did: first the rest of the first trick, then tricks two and three with
+   the real cards, suits included. A first estimate takes a few seconds,
+   and the full answer up to half a minute in a slow browser.
+
+Solving on the spot has a catch: the opponent may have played in an odd way to get there,
+with hands that nobody expects. So the stored solution also notes what every hand was worth
+when the envido was settled, and the solver looks for a strategy that gives none of them
+more than that ("safe" solving).
 
 The algorithm is predictive CFR+, over every hand of both players at each step, with no
 sampling. Players maximise the chance of winning the match, not points: scores are solved
@@ -71,6 +77,8 @@ backwards from 29-29, and each one uses the results of the later ones.
 | `src/endgame.rs` | Tricks two and three by strength, for solving whole hands |
 | `src/endgame/real.rs` | Tricks two and three with real cards, for answering questions |
 | `src/first_trick.rs` | Solver for the whole hand at one score |
+| `src/gate.rs` | Safe solving in the middle of a hand |
+| `src/rows.rs` | Fast arithmetic on rows of hands |
 | `src/sweep.rs` | Solves all the scores |
 | `src/advisor.rs` | Answers a question about a hand in progress |
 | `src/response.rs` | Independent check: a perfect opponent on the real deck |
@@ -84,14 +92,21 @@ strategy fixed and known. At a true equilibrium that is zero.
 
 | | Points per hand |
 |---|---|
-| Until the envido is settled, typical score | 0.035 |
-| Until the envido is settled, worst score | 0.11 |
-| Tricks two and three on the real deck | 0.001 to 0.005 |
+| Until the envido is settled, typical score | 0.011 |
+| Until the envido is settled, worst score | 0.044 |
+| Tricks two and three on the real deck | 0.003 to 0.005 |
+| Whole hand, early and middle of the match | 0.03 to 0.05 |
+| Whole hand, near the end of the match | 0.014 to 0.03 |
 
-The first two come from the solver's own model of the game. The last is from an
-independent check with real cards at five scores (`examples/live.rs`).
+The first two come from the solver's own model of the game, over the scores where a point
+matters. The third is an independent check with real cards at three scores
+(`examples/live.rs`), and assumes the first trick was played normally. The whole-hand
+figures let the opponent deviate anywhere (`examples/whole.rs`). They were measured at six
+scores, on solutions made from scratch for the purpose. Outside 14-28 there was only time
+to solve the most frequent situations again.
 
-Differences between moves under 0.3% of match-winning chance are within the error.
+Differences between moves under 0.3% of match-winning chance are within the error, and more
+than that after moves that are rarely right.
 
 ## Simplifications
 

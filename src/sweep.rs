@@ -1,12 +1,13 @@
 //! Solves every match score, backwards from 29-29.
 //!
 //! A hand always moves the score forward, so each score only depends on later ones.
-use crate::first_trick::{Memory, Outcomes, Settings, Shared, Solver};
-use crate::public::{Envido, Equity, TARGET};
-use std::collections::{HashMap, VecDeque};
+use crate::classes::{Classes, NONE};
+use crate::first_trick::{Memory, Outcomes, Settings, Shared, Solver, Worth, ENDGAME};
+use crate::public::{Envido, Equity, Public, TARGET};
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Barrier, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Match equities, estimated if they have not been worked out yet.
@@ -54,12 +55,6 @@ pub struct Options {
     pub threads: usize,
 }
 
-struct Done {
-    equity: Equity,
-    queue: VecDeque<[u8; 2]>,
-    stopped: bool,
-}
-
 pub fn file(dir: &Path, [m, p]: [u8; 2]) -> PathBuf {
     dir.join(format!("{m}-{p}.bin"))
 }
@@ -68,64 +63,23 @@ pub fn file(dir: &Path, [m, p]: [u8; 2]) -> PathBuf {
 pub fn run(o: &Options) -> std::io::Result<bool> {
     std::fs::create_dir_all(&o.dir)?;
     let start = Instant::now();
-    let done =
-        Mutex::new(Done { equity: Equity(vec![f32::NAN; 900]), queue: VecDeque::new(), stopped: false });
-    let barrier = Barrier::new(o.threads);
-    std::thread::scope(|scope| {
-        for id in 0..o.threads {
-            let (done, barrier) = (&done, &barrier);
-            scope.spawn(move || worker(o, id, start, done, barrier));
-        }
-    });
-    let done = done.into_inner().unwrap();
-    if !done.stopped {
-        save_equity(&o.dir, &done.equity)?;
-    }
-    Ok(!done.stopped)
-}
-
-fn worker(o: &Options, id: usize, start: Instant, done: &Mutex<Done>, barrier: &Barrier) {
     let shared = Shared::new();
-    let mut last: Option<Solver> = None;
-    for scores in backwards() {
-        let scores = || scores.iter().copied();
-        if barrier.wait().is_leader() {
-            let mut d = done.lock().unwrap();
-            for s in scores() {
-                match load(&file(&o.dir, s)) {
-                    Some(outcomes) => {
-                        let value = outcomes.equity(s, &d.equity);
-                        d.equity.0[s[0] as usize * 30 + s[1] as usize] = value;
-                    }
-                    None => d.queue.push_back(s),
-                }
+    let mut equity = Equity(vec![f32::NAN; 900]);
+    let mut last = None;
+    for score in backwards().flatten() {
+        let value = match load(&file(&o.dir, score)) {
+            Some(outcomes) => outcomes.equity(score, &equity),
+            None if start.elapsed() > o.limit => return Ok(false),
+            None => {
+                let (s, value) = solve(o, &shared, last.take(), score, Arc::new(equity.clone()));
+                last = Some(s);
+                value
             }
-        }
-        barrier.wait();
-        loop {
-            let (score, equity) = {
-                let mut d = done.lock().unwrap();
-                if start.elapsed() > o.limit && !d.queue.is_empty() {
-                    d.stopped = true;
-                }
-                if d.stopped {
-                    break;
-                }
-                // Each thread stays on its side, so neighbours follow each other.
-                let next = if id % 2 == 0 { d.queue.pop_front() } else { d.queue.pop_back() };
-                let Some(score) = next else { break };
-                (score, Arc::new(d.equity.clone()))
-            };
-            let (s, value) = solve(o, &shared, last.take(), score, equity);
-            let mut d = done.lock().unwrap();
-            d.equity.0[score[0] as usize * 30 + score[1] as usize] = value;
-            last = Some(s);
-        }
-        barrier.wait();
-        if done.lock().unwrap().stopped {
-            return;
-        }
+        };
+        equity.0[score[0] as usize * 30 + score[1] as usize] = value;
     }
+    save_equity(&o.dir, &equity)?;
+    Ok(true)
 }
 
 /// Solves one score and saves it. Returns the mano's match equity.
@@ -137,18 +91,16 @@ fn solve<'a>(
     equity: Arc<Equity>,
 ) -> (Solver<'a>, f32) {
     let t = Instant::now();
-    // Merging similar cards in the endgames saves half the time. It costs a little
-    // accuracy when somebody needs one point, and there is no hurry there.
     let close = score.contains(&29);
-    let settings = Settings { merge: !close, ..Settings::default() };
+    let settings = Settings { threads: o.threads, ..Settings::default() };
     let mut s = match last {
-        Some(old) => Solver::after(old, equity.clone(), score, settings, 60, 0.02),
+        Some(old) => Solver::after(old, equity.clone(), score, settings, 60, 0.3),
         None => Solver::new(shared, equity.clone(), score, settings, Memory::default()),
     };
     // Early in the match there are more ways to bet, so it takes longer.
     let early = score.iter().filter(|&&s| s <= 20).count();
     let budget = o.seconds * if close { 1.0 } else { [1.35, 1.35, 1.5][early] };
-    while s.iterations < 400 && t.elapsed().as_secs_f64() < budget {
+    while s.iterations < 2000 && t.elapsed().as_secs_f64() < budget {
         s.run(10);
     }
     let (gap, solved, early) = s.gap();
@@ -156,7 +108,7 @@ fn solve<'a>(
     let outcomes = s.simulate(1_000_000, 1);
     let value = outcomes.equity(score, &equity);
     println!(
-                "{:>2}-{:<2} equity {value:.4} (solver {solved:.4}) gap {gap:.5} early {early:.5} {} iterations {:.0?}",
+        "{:>2}-{:<2} equity {value:.4} (solver {solved:.4}) gap {gap:.5} early {early:.5} {} iterations {:.0?}",
                 score[0],
                 score[1],
                 s.iterations,
@@ -167,33 +119,41 @@ fn solve<'a>(
     (s, value)
 }
 
-/// Solves only these scores, in any order, with match equities estimated from what is in
+/// Match equities from `equity.bin`, with newer ones from `values/`: files that hold lines
+/// like `12-15 0.362`, which other machines may add at any time.
+fn shared_equity(dir: &Path) -> Result<Equity, String> {
+    let mut out = load_equity(dir)?;
+    for entry in std::fs::read_dir(dir.join("values")).into_iter().flatten().flatten() {
+        for line in std::fs::read_to_string(entry.path()).unwrap_or_default().lines() {
+            let value = line.split_once(' ').and_then(|(score, value)| {
+                let (m, p) = score.split_once('-')?;
+                let (m, p): (usize, usize) = (m.parse().ok()?, p.parse().ok()?);
+                Some((m * 30 + p, value.trim().parse().ok()?))
+            });
+            if let Some((i, value)) = value.filter(|&(i, v)| i < 900 && (0.0..=1.0).contains(&v)) {
+                out.0[i] = value;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Solves only these scores, in this order, with match equities estimated from what is in
 /// the directory. This lets several machines share the work, with [`update_equity`] once
-/// everyone's results are together.
+/// everyone's results are together. Neighbouring scores in a row go faster.
 pub fn run_some(o: &Options, scores: &[[u8; 2]]) -> Result<bool, String> {
     std::fs::create_dir_all(&o.dir).map_err(|e| e.to_string())?;
-    let equity = Arc::new(load_equity(&o.dir)?);
     let start = Instant::now();
-    let part = scores.len().div_ceil(o.threads).max(1);
-    let finished = std::thread::scope(|scope| {
-        let work = scores.chunks(part).map(|scores| {
-            let equity = equity.clone();
-            scope.spawn(move || {
-                let shared = Shared::new();
-                let mut last = None;
-                for &score in scores.iter().filter(|&&s| !file(&o.dir, s).exists()) {
-                    if start.elapsed() > o.limit {
-                        return false;
-                    }
-                    last = Some(solve(o, &shared, last.take(), score, equity.clone()).0);
-                }
-                true
-            })
-        });
-        let work: Vec<_> = work.collect();
-        work.into_iter().all(|w| w.join().unwrap())
-    });
-    Ok(finished)
+    let shared = Shared::new();
+    let mut last = None;
+    for &score in scores.iter().filter(|&&s| !file(&o.dir, s).exists()) {
+        if start.elapsed() > o.limit {
+            return Ok(false);
+        }
+        let equity = Arc::new(shared_equity(&o.dir)?);
+        last = Some(solve(o, &shared, last.take(), score, equity).0);
+    }
+    Ok(true)
 }
 
 /// Outcomes at the closest score solved so far, if possible with the same score for
@@ -232,6 +192,67 @@ pub fn encode(s: &mut Solver, value: f32, early: f32, outcomes: &Outcomes) -> Ve
         out.extend(hi.to_le_bytes());
         out.extend(strategy);
     }
+    // What hands are worth where the stored part ends.
+    let c = &s.shared.classes;
+    let step = s.point() / 40.0;
+    out.extend(step.to_le_bytes());
+    let known = |w: &Worth, p: usize| w.chance[p] > RARELY && !w.values[p].is_empty();
+    let doors: Vec<_> = s.worths().iter().filter(|w| known(w, 0) || known(w, 1)).collect();
+    out.extend((doors.len() as u16).to_le_bytes());
+    for w in doors {
+        out.extend(door_key(&w.public));
+        for p in 0..2 {
+            let (led, lo, hi) = w.hands[p];
+            out.push(known(w, p) as u8);
+            if !known(w, p) {
+                continue;
+            }
+            out.push(led);
+            out.extend(lo.to_le_bytes());
+            out.extend(hi.to_le_bytes());
+            // Similar hands are worth about the same, so differences pack well.
+            let mut last = 0;
+            for i in similar(c, w.hands[p]) {
+                let v = (w.values[p][i] / step).round() as i32;
+                let d = v - last;
+                last = v;
+                match i8::try_from(d) {
+                    Ok(d) if d != i8::MIN => out.push(d as u8),
+                    _ => {
+                        out.push(i8::MIN as u8);
+                        out.extend((v as u16).to_le_bytes());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Situations that the other player allows less often than this are left out, as they
+/// give nobody much to gain.
+const RARELY: f32 = 1e-3;
+
+/// Positions in a list of hands, as in [`Worth::hands`], with similar ones side by side.
+pub fn similar(c: &Classes, (led, lo, hi): (u8, u16, u16)) -> Vec<usize> {
+    let mut out: Vec<usize> = (0..(hi - lo) as usize).collect();
+    if led != ENDGAME {
+        out.sort_by_key(|&i| {
+            let i = lo as usize + i;
+            let k = if led == NONE { i } else { c.with[led as usize][i].0 as usize };
+            let [low, middle, high] = c.cards[k];
+            (high, middle, low, k)
+        });
+    }
+    out
+}
+
+/// Finds a door of the stored part, by everything both players know there.
+pub fn door_key(p: &Public) -> [u8; 12] {
+    let (mano, pie) = if let Envido::Accepted { mano, pie, .. } = p.envido { (mano, pie) } else { (0, 0) };
+    let mut out = [0; 12];
+    out[..8].copy_from_slice(&p.log.to_le_bytes());
+    out[8..].copy_from_slice(&[p.played[0][0], p.played[0][1], mano, pie]);
     out
 }
 
