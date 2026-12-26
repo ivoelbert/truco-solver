@@ -11,7 +11,7 @@ fn main() {
     while t.elapsed().as_secs_f64() < a[2].parse().unwrap() { s.run(5); }
     let point = s.point() as f64;
     let g = s.gap();
-    println!("{} trunk gap {:.4} early {:.4} ({} its)", a[1], g.0 / point, g.2 / point, s.iterations);
+    println!("{} trunk gap {:.4} early {:.4} ({} its) {}", a[1], g.0 / point, g.2 / point, s.iterations, s.stats());
     for v in &a[4..] {
         let set: Vec<(&str, &str)> = v.split(',').map(|x| x.split_once('=').unwrap()).collect();
         let mut its = 200;

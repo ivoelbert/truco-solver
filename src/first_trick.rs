@@ -455,7 +455,7 @@ pub struct Memory {
 }
 
 /// Shape, groups of first cards, what the envido told, and how close the match is.
-type MemoryKey = (Shape, [u8; 2], [u8; 3], [u8; 2]);
+type MemoryKey = (Shape, [u8; 2], [u8; 3], [u8; 2], u64);
 
 impl Memory {
     pub fn megabytes(&self) -> usize {
@@ -482,7 +482,14 @@ impl Memory {
         let near = [0, 1].map(|q| p.need(q).min(6));
         let next = self.tables.len() as u32;
         let cards = if knob("LFINE", 0.0) == 1.0 { p.played[0] } else { p.played[0].map(card) };
-        let id = *self.ids.entry((shape, cards, envido, near)).or_insert(next);
+        let line = match (knob("KEY", 0.0) as u32, p.envido) {
+            (0, _) => 0,
+            (1, Envido::Accepted { .. }) => 0,
+            (2, _) | (1, _) => p.log,
+            (3, Envido::Accepted { .. }) => 0,
+            _ => p.log * 256 + (p.played[0][0] * 16 + p.played[0][1]) as u64,
+        };
+        let id = *self.ids.entry((shape, cards, envido, near, line)).or_insert(next);
         if id == next {
             self.tables.push((vec![], 0));
         }
@@ -1114,13 +1121,29 @@ impl<'a> Solver<'a> {
         let Settings { refresh, curiosity, own_above, own_megabytes, threads, .. } = self.settings;
         // Every line of play spreads the two reaches over 14 cards each.
         let curiosity = curiosity * 7.0 / self.leaves.len() as f32;
+        if self.iterations >= 5 && (self.iterations.is_power_of_two() || self.iterations == 5 || self.iterations % 100 == 0) {
+            let mut wanted: Vec<u32> = (0..self.leaves.len() as u32)
+                .filter(|&i| self.leaves[i as usize].own.is_none() && self.leaves[i as usize].weight > own_above)
+                .collect();
+            wanted.sort_by(|a, b| self.leaves[*b as usize].weight.total_cmp(&self.leaves[*a as usize].weight));
+            for i in wanted {
+                let l = &mut self.leaves[i as usize];
+                let shared = &self.memory.tables[l.memory as usize];
+                let bytes = l.graph.floats * 8;
+                if shared.0.is_empty() { continue }
+                if self.own_bytes + bytes > own_megabytes << 20 { break }
+                self.own_bytes += bytes;
+                l.own = Some(Box::new(shared.clone()));
+            }
+        }
         let mut due = vec![false; self.leaves.len()];
         // How much work each shared table has waiting.
         let mut load = vec![0u32; self.memory.tables.len()];
         for id in self.open_leaves() {
             let l = &mut self.leaves[id as usize];
             let [a, b] = [l.now[0] * l.possible, l.now[1]];
-            l.weight += (a * b - l.weight) * (1.0 / (self.iterations as f32 + 1.0)).max(0.1);
+            let often = if knob("OWNBY", 1.0) == 1.0 { a.max(b) } else { a * b };
+            l.weight += (often - l.weight) * (1.0 / (self.iterations as f32 + 1.0)).max(0.1);
             l.pending += a * b + curiosity * (a + b);
             let possible = l.reach.iter().all(|r| r.iter().sum::<f32>() > 0.0);
             if l.pending < refresh || !possible {
@@ -1132,13 +1155,6 @@ impl<'a> Solver<'a> {
             let shared = &mut self.memory.tables[l.memory as usize];
             if shared.0.is_empty() {
                 shared.0.resize(2 * l.graph.floats, 0.0);
-            }
-            if l.own.is_none() && self.iterations >= 5 && l.weight > own_above {
-                let bytes = l.graph.floats * 8;
-                if self.own_bytes + bytes <= own_megabytes << 20 {
-                    self.own_bytes += bytes;
-                    l.own = Some(Box::new(shared.clone()));
-                }
             }
         }
         let weight = average_weight(self.iterations + 1);
@@ -1541,6 +1557,26 @@ impl<'a> Solver<'a> {
         let center = self.center_for(p);
         let values = &self.value[n.reach[p]..];
         met.iter().zip(values).map(|(m, v)| center + v / m.max(1e-20)).map(chance).collect()
+    }
+
+    pub fn needs(&self) -> String {
+        let mut a = [(0usize, 0usize); 2];
+        let mut by: std::collections::BTreeMap<(String, u8, bool), (usize, usize)> = Default::default();
+        for l in &self.leaves {
+            let k = matches!(l.public.envido, Envido::Accepted { .. }) as usize;
+            a[k].0 += 1;
+            a[k].1 += l.graph.floats * 8;
+            let e = by.entry((format!("{k} {:?}", l.graph.shape), l.graph.shape.stake, true)).or_default();
+            e.0 += 1;
+            e.1 = l.graph.floats * 8;
+        }
+        let mut out = format!("open/refused: {} leaves {:.1} GB; accepted: {} leaves {:.1} GB\n", a[0].0, a[0].1 as f64 / 1e9, a[1].0, a[1].1 as f64 / 1e9);
+        for (k, v) in by { out += &format!("   {} : {} x {} KB\n", k.0, v.0, v.1 >> 10); }
+        out
+    }
+
+    pub fn stats(&self) -> String {
+        format!("own {} ({} MB, least {:.1e}), {} leaves, {} tables {} MB", self.leaves.iter().filter(|l| l.own.is_some()).count(), self.own_bytes >> 20, self.leaves.iter().filter(|l| l.own.is_some()).map(|l| l.weight).fold(1.0, f32::min), self.leaves.len(), self.memory.tables.len(), self.memory.megabytes())
     }
 
     /// The match equity of one point.
