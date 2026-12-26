@@ -20,6 +20,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 mod check;
+pub fn knob(name: &str, default: f32) -> f32 {
+    std::env::var(name).map_or(default, |s| s.parse().unwrap())
+}
+
 
 /// First score of each group of declared envido scores. Large pots are rare, so they
 /// make do with fewer groups.
@@ -264,16 +268,9 @@ fn swing(equity: &Equity, score: [u8; 2]) -> f32 {
     (p.payoff(equity, 0) - p.payoff(equity, 1)).max(1e-6)
 }
 
-fn knob(name: &str, default: f32) -> f32 {
-    std::env::var(name).map_or(default, |s| s.parse().unwrap())
-}
-
 /// Later iterations are closer to the solution, so they count for more.
 fn average_weight(iteration: u32) -> f32 {
-    {
-        static P: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-        (iteration as f32 / 100.0).powf(*P.get_or_init(|| knob("POWER", 3.0)))
-    }
+    (iteration as f32 / 100.0).powi(3)
 }
 
 fn add(out: &mut [f32], x: &[f32]) {
@@ -455,20 +452,27 @@ pub struct Settings {
 impl Settings {
     /// For solving part of a hand while somebody waits.
     pub fn live() -> Self {
-        Settings { own_above: 1e-4, own_megabytes: 250, ..Settings::default() }
+        Settings {
+            refresh: knob("LREFRESH", 1e-4),
+            branch: knob("LBRANCH", 3e-5),
+            own_above: knob("LOWN", 1e-4),
+            own_megabytes: 250,
+            slip: knob("LSLIP", 0.002),
+            ..Settings::default()
+        }
     }
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            refresh: knob("REFRESH", 1e-4),
-            branch: knob("BRANCH", 3e-5),
-            curiosity: knob("CURIOSITY", 0.1),
+            refresh: 5e-5,
+            branch: 1e-4,
+            curiosity: 0.1,
             own_above: 1e-5,
             own_megabytes: 400,
             threads: 1,
-            slip: knob("SLIP", 0.002),
+            slip: 0.002,
             exact: false,
         }
     }
@@ -1135,9 +1139,8 @@ impl<'a> Solver<'a> {
         old.leaves.iter_mut().for_each(|l| l.reach = Default::default());
         // Regrets are in match equity. A point can be worth many times less at the new
         // score, and unscaled regrets would then take forever to overcome.
-        // Shrinking them further lets what is learned here take over sooner.
-        let shrink = knob("SHRINK", 0.3) * swing(&equity, score) / swing(&old.equity, old.score);
-        old.scale_regrets(shrink);
+        let scale = swing(&equity, score) / swing(&old.equity, old.score);
+        old.scale_regrets(scale);
         (old.reach, old.value, old.noted) = (vec![], vec![], None);
         let learned = Spill::new([
             std::mem::take(&mut old.regret),
@@ -1147,7 +1150,7 @@ impl<'a> Solver<'a> {
         let memory = std::mem::take(&mut old.memory);
         let mut s = Solver::new(old.shared, equity, score, settings, memory);
         s.forget_unused();
-        let weight = (0..planned).map(average_weight).sum::<f32>() * knob("TRUST", trust);
+        let weight = (0..planned).map(average_weight).sum::<f32>() * trust;
         s.adopt(old, learned.expect("room for a temporary file"), weight);
         s
     }
@@ -1405,10 +1408,11 @@ impl<'a> Solver<'a> {
             .collect();
         let best = [0, 1].map(|p| {
             let gain = self.up(Pass::Best(p))[p];
+            let ceiling = knob("CEIL", 0.5);
             for ((door, to), played) in doors.iter().zip(&mut worth).zip(&played) {
                 if let Next::Node(id) = door {
                     to.values[p] = self.node_worth(*id, p);
-                    to.values[p].iter_mut().zip(&played[p]).for_each(|(b, own)| *b = (*b + own) / 2.0);
+                    to.values[p].iter_mut().zip(&played[p]).for_each(|(b, own)| *b = own + ceiling * (*b - own));
                     let n = &self.nodes[*id as usize];
                     to.chance[p] = self.reach[n.reach[1 - p]..][..n.hands[1 - p].len()].iter().sum();
                 }

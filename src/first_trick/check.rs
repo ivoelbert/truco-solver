@@ -146,11 +146,15 @@ impl Solver<'_> {
         let found = found.into_inner().unwrap();
         let gain = |x: [f32; 2]| (x[0] + x[1] - own) as f64 / 2.0;
         let before = gain([0, 1].map(|p| self.up(Pass::Best(p))[p]));
-        let after = gain([0, 1].map(|p| {
+        let mut parts = [0.0; 3];
+        for (which, to) in parts.iter_mut().enumerate() {
+        *to = gain([0, 1].map(|p| {
             self.up(Pass::Best(p));
             // By situation and class: value and how much of it has been worked out.
             let mut sums: HashMap<u32, HashMap<u16, (f32, f32)>> = HashMap::new();
             for (node, _, best) in found.iter().filter(|f| f.1 == p) {
+                let accepted = matches!(self.publics[*node as usize].envido, Envido::Accepted { .. });
+                if which == 1 && accepted || which == 2 && !accepted { continue; }
                 let to = sums.entry(*node).or_default();
                 for &(k, v, m) in best {
                     let to = to.entry(k).or_default();
@@ -171,6 +175,10 @@ impl Solver<'_> {
             }
             self.up(Pass::BestStored(p))[p]
         }));
+        }
+        let after = parts[0];
+        let point = self.point() as f64;
+        println!("  refused only {:.4}, accepted only {:.4}; next situation reached {:?}", parts[1] / point, parts[2] / point, jobs.get(next.load(Ordering::Relaxed)).map(|j| j.chance));
         std::mem::swap(&mut self.regret, &mut self.average);
         Whole { before, after, solved: next.into_inner().min(jobs.len()), of: jobs.len() }
     }

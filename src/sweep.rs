@@ -94,7 +94,7 @@ fn solve<'a>(
     let close = score.contains(&29);
     let settings = Settings { threads: o.threads, ..Settings::default() };
     let mut s = match last {
-        Some(old) => Solver::after(old, equity.clone(), score, settings, 60, 0.02),
+        Some(old) => Solver::after(old, equity.clone(), score, settings, 60, 0.3),
         None => Solver::new(shared, equity.clone(), score, settings, Memory::default()),
     };
     // Early in the match there are more ways to bet, so it takes longer.
@@ -108,7 +108,7 @@ fn solve<'a>(
     let outcomes = s.simulate(1_000_000, 1);
     let value = outcomes.equity(score, &equity);
     println!(
-                "{:>2}-{:<2} equity {value:.4} (solver {solved:.4}) gap {gap:.5} early {early:.5} {} iterations {:.0?}",
+        "{:>2}-{:<2} equity {value:.4} (solver {solved:.4}) gap {gap:.5} early {early:.5} {} iterations {:.0?}",
                 score[0],
                 score[1],
                 s.iterations,
@@ -119,12 +119,30 @@ fn solve<'a>(
     (s, value)
 }
 
-/// Solves only these scores, in any order, with match equities estimated from what is in
+/// Match equities from `equity.bin`, with newer ones from `values/`: files that hold lines
+/// like `12-15 0.362`, which other machines may add at any time.
+fn shared_equity(dir: &Path) -> Result<Equity, String> {
+    let mut out = load_equity(dir)?;
+    for entry in std::fs::read_dir(dir.join("values")).into_iter().flatten().flatten() {
+        for line in std::fs::read_to_string(entry.path()).unwrap_or_default().lines() {
+            let value = line.split_once(' ').and_then(|(score, value)| {
+                let (m, p) = score.split_once('-')?;
+                let (m, p): (usize, usize) = (m.parse().ok()?, p.parse().ok()?);
+                Some((m * 30 + p, value.trim().parse().ok()?))
+            });
+            if let Some((i, value)) = value.filter(|&(i, v)| i < 900 && (0.0..=1.0).contains(&v)) {
+                out.0[i] = value;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Solves only these scores, in this order, with match equities estimated from what is in
 /// the directory. This lets several machines share the work, with [`update_equity`] once
-/// everyone's results are together.
+/// everyone's results are together. Neighbouring scores in a row go faster.
 pub fn run_some(o: &Options, scores: &[[u8; 2]]) -> Result<bool, String> {
     std::fs::create_dir_all(&o.dir).map_err(|e| e.to_string())?;
-    let equity = Arc::new(load_equity(&o.dir)?);
     let start = Instant::now();
     let shared = Shared::new();
     let mut last = None;
@@ -132,7 +150,8 @@ pub fn run_some(o: &Options, scores: &[[u8; 2]]) -> Result<bool, String> {
         if start.elapsed() > o.limit {
             return Ok(false);
         }
-        last = Some(solve(o, &shared, last.take(), score, equity.clone()).0);
+        let equity = Arc::new(shared_equity(&o.dir)?);
+        last = Some(solve(o, &shared, last.take(), score, equity).0);
     }
     Ok(true)
 }

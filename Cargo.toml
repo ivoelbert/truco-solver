@@ -2,6 +2,7 @@
 name = "truco-solver"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 description = "A game-theory solver for 1v1 Argentine truco (no flor)"
 publish = false
 
