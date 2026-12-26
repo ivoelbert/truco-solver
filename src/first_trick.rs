@@ -1105,11 +1105,13 @@ impl<'a> Solver<'a> {
             .filter(|l| l.own.is_some() || !self.memory.tables[l.memory as usize].0.is_empty())
             .collect();
         wanted.sort_by(|a, b| rank(b).total_cmp(&rank(a)));
-        let mut bytes = 0;
-        let fit = wanted.partition_point(|l| {
-            bytes += l.graph.floats * 8;
-            bytes <= own_megabytes << 20
-        });
+        let mut left = own_megabytes << 20;
+        let mut fits = |l: &&mut Leaf| {
+            let enough = left >= l.graph.floats * 8;
+            left -= if enough { l.graph.floats * 8 } else { 0 };
+            enough
+        };
+        let fit = wanted.iter().take_while(|l| fits(l)).count();
         // First make room, then fill it.
         wanted[fit..].iter_mut().for_each(|l| l.own = None);
         for l in &mut wanted[..fit] {
