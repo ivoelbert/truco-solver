@@ -1,3 +1,4 @@
 == 12-15 FINE=2 OWN=2000
 12-15 500s trunk gap 0.0462 early 0.0230 (335 its) own 2179 (1999 MB, least 2.1e-4), 869260 leaves, 2476 tables 828 MB
 12-15 1000s trunk gap 0.0311 early 0.0143 (695 its) own 2081 (1998 MB, least 9.8e-5), 869260 leaves, 2476 tables 828 MB
+12-15 1500s trunk gap 0.0249 early 0.0113 (1055 its) own 2016 (1999 MB, least 5.2e-4), 869260 leaves, 2476 tables 828 MB
