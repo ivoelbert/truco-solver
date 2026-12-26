@@ -1,1 +1,2 @@
 == 24-24 FINE=3 OWN=2500 REFRESH=1e-5
+24-24 500s trunk gap 0.0277 early 0.0126 (325 its) own 2605 (2499 MB, least 4.1e-4), 1090544 leaves, 6946 tables 1654 MB
