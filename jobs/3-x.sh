@@ -1,1 +1,2 @@
-FINE=0 $BIN/examples/vary $WORK 24-24 900 500 KIND=1,ITS=200 KIND=1,ITS=200,LOWN=1e-7,LMB=2000 KIND=1,ITS=200,LFINE=1 KIND=1,ITS=1000 KIND=1,ITS=200,LSLIP=0 KIND=1,ITS=200,LREFRESH=1e-5,LBRANCH=1e-5
+(swapon --show | grep -q loop) || { dd if=/dev/zero of=/swapfile bs=1M count=4000 status=none; chmod 600 /swapfile; l=$(losetup -f) && losetup $l /swapfile && mkswap $l >/dev/null 2>&1 && swapon $l; } || echo "no swap"
+FINE=5 $BIN/examples/vary $WORK 24-24 700 420 KIND=1,ITS=200,STAY=0,CEIL=1 KIND=1,ITS=200,STAY=0,CEIL=0.5 KIND=1,ITS=200,STAY=0,CEIL=0 KIND=1,ITS=200,STAY=0.1,CEIL=1 KIND=1,ITS=600,STAY=0,CEIL=1
