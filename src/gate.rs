@@ -7,8 +7,6 @@
 //! survives that is about as hard to beat as the old solution, or harder.
 
 
-
-
 pub struct Gate {
     /// What each hand was worth before.
     old: Vec<f32>,

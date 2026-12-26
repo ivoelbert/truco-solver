@@ -37,13 +37,12 @@ impl Solver<'_> {
         self.down(true);
         std::mem::swap(&mut self.regret, &mut self.average);
         for l in &mut self.leaves {
-            l.reach.iter_mut().for_each(|r| r.resize(PAIRS, 0.0));
             let sums = [0, 1].map(|p| l.reach[p].iter().sum::<f32>());
             let order = [l.leader, 1 - l.leader];
             // A trace of every hand, so that nothing is left undefined.
             let unit = order.map(|p| {
                 let total = sums[p].max(1e-12);
-                l.reach[p].iter().map(|x| x / total + 1e-5).collect::<Vec<_>>()
+                spread(&l.pairs[p], &l.reach[p]).map(|x| x / total + 1e-5).to_vec()
             });
             // Endgames that hardly ever happen need less care.
             let often = (sums[0] * sums[1]) as f64 > 1e-7;
@@ -51,9 +50,9 @@ impl Solver<'_> {
             e.run(if often { iterations } else { iterations / 5 });
             let v = e.pass(endgame::Mode::Average);
             for (i, p) in order.into_iter().enumerate() {
-                l.value[p] = v[i].to_vec();
+                l.value[p] = pick(&l.pairs[p], &v[i]);
             }
-            l.average = e.average;
+            l.average = e.average.into();
         }
     }
 
@@ -93,6 +92,9 @@ impl Solver<'_> {
         let mut out = vec![];
         for (door, worth) in self.doors().iter().zip(&self.worth) {
             let &Next::Node(node) = door else { continue };
+            let accepted = matches!(worth.public.envido, Envido::Accepted { .. });
+            let kind = knob("KIND", 0.0);
+            if kind == 1.0 && accepted || kind == 2.0 && !accepted { continue; }
             let n = &self.nodes[node as usize];
             let hands = [0, 1].map(|p| self.shared.slice(n.hands[p]).iter().map(|&(k, ..)| k as usize));
             let spread = |p: usize, values: &[f32]| {
@@ -146,15 +148,11 @@ impl Solver<'_> {
         let found = found.into_inner().unwrap();
         let gain = |x: [f32; 2]| (x[0] + x[1] - own) as f64 / 2.0;
         let before = gain([0, 1].map(|p| self.up(Pass::Best(p))[p]));
-        let mut parts = [0.0; 3];
-        for (which, to) in parts.iter_mut().enumerate() {
-        *to = gain([0, 1].map(|p| {
+        let after = gain([0, 1].map(|p| {
             self.up(Pass::Best(p));
             // By situation and class: value and how much of it has been worked out.
             let mut sums: HashMap<u32, HashMap<u16, (f32, f32)>> = HashMap::new();
             for (node, _, best) in found.iter().filter(|f| f.1 == p) {
-                let accepted = matches!(self.publics[*node as usize].envido, Envido::Accepted { .. });
-                if which == 1 && accepted || which == 2 && !accepted { continue; }
                 let to = sums.entry(*node).or_default();
                 for &(k, v, m) in best {
                     let to = to.entry(k).or_default();
@@ -175,10 +173,6 @@ impl Solver<'_> {
             }
             self.up(Pass::BestStored(p))[p]
         }));
-        }
-        let after = parts[0];
-        let point = self.point() as f64;
-        println!("  refused only {:.4}, accepted only {:.4}; next situation reached {:?}", parts[1] / point, parts[2] / point, jobs.get(next.load(Ordering::Relaxed)).map(|j| j.chance));
         std::mem::swap(&mut self.regret, &mut self.average);
         Whole { before, after, solved: next.into_inner().min(jobs.len()), of: jobs.len() }
     }

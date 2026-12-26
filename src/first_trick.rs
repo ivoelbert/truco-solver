@@ -99,6 +99,7 @@ pub struct Shared {
     slot_ok: [Vec<bool>; 3],
     graphs: RefCell<HashMap<Shape, Arc<Graph>>>,
     adjust: RefCell<HashMap<(Hands, Hands, Relation), Adjustment>>,
+    pairs: RefCell<HashMap<Hands, Pairs>>,
 }
 
 impl Default for Shared {
@@ -129,6 +130,7 @@ impl Shared {
             classes: c,
             graphs: RefCell::default(),
             adjust: RefCell::default(),
+            pairs: RefCell::default(),
         }
     }
 
@@ -173,6 +175,18 @@ impl Shared {
             }
         }
         (hands, relation)
+    }
+
+    /// What can be left of these hands after the card that was led.
+    fn pairs_of(&self, h: Hands) -> Pairs {
+        let mut known = self.pairs.borrow_mut();
+        let list = known.entry(h).or_insert_with(|| {
+            let mut out: Vec<u8> = self.slice(h).iter().map(|&(_, _, pair)| pair).collect();
+            out.sort_unstable();
+            out.dedup();
+            Arc::new(out)
+        });
+        list.clone()
     }
 
     /// Which of `theirs` player `me` can meet when holding this envido score.
@@ -348,6 +362,21 @@ struct Branch {
     value: [Vec<f32>; 2],
 }
 
+/// The pairs of cards that a player can have left somewhere, as an increasing list. Many
+/// endgames have only a few, so anything kept for each pair follows this list.
+type Pairs = Arc<Vec<u8>>;
+
+/// Puts values that follow a list of pairs in their place among all pairs.
+fn spread(pairs: &[u8], values: &[f32]) -> [f32; PAIRS] {
+    let mut out = [0.0; PAIRS];
+    pairs.iter().zip(values).for_each(|(&i, v)| out[i as usize] = *v);
+    out
+}
+
+fn pick(pairs: &[u8], values: &[f32]) -> Vec<f32> {
+    pairs.iter().map(|&i| values[i as usize]).collect()
+}
+
 /// The first trick is over; the rest is an endgame.
 struct Leaf {
     public: Public,
@@ -355,6 +384,8 @@ struct Leaf {
     pay: Payoff,
     /// Which player is `L`.
     leader: usize,
+    /// What each player can have left.
+    pairs: [Pairs; 2],
     /// Chance of both first cards being available, relative to independence.
     seen: f32,
     /// Reach per pair since the last refresh, or empty if there was none.
@@ -370,47 +401,52 @@ struct Leaf {
     /// Similar endgames learn together, though each is valued on its own ranges.
     memory: u32,
     /// Endgames that matter most get a table of their own.
-    own: Option<Table>,
+    own: Option<Box<Table>>,
     /// Recent probability of getting here.
     weight: f32,
-    visits: u32,
     /// Reach that has gone through since the last refresh.
     pending: f32,
     /// This endgame's own average strategy, once polished.
-    average: Vec<f32>,
+    average: Box<[f32]>,
 }
 
 impl Leaf {
     /// Learns a little more about an endgame and values it. Returns how many passes it took.
-    /// With a `weight`, keeps an average of the values too.
-    fn refresh(&mut self, shared: &mut Table, work: &mut Work, weight: f32) -> usize {
-        let (regret, visits) = self.own.as_mut().unwrap_or(shared);
+    /// With a `weight`, keeps an average of the values too. Does it all `rounds` times and
+    /// takes the average value.
+    fn refresh(&mut self, shared: &mut Table, work: &mut Work, weight: f32, rounds: u32) -> usize {
+        let (regret, visits) = self.own.as_deref_mut().unwrap_or(shared);
         // The first visits have nothing to build on, so give them a head start.
         let passes = if *visits == 0 { 10 } else { 1 };
         let order = [self.leader, 1 - self.leader];
         // Work with total reach 1 so regrets keep a steady scale.
         let unit = order.map(|p| {
             let total: f32 = self.reach[p].iter().sum();
-            self.reach[p].iter().map(|x| x / total).collect::<Vec<_>>()
+            spread(&self.pairs[p], &self.reach[p]).map(|x| x / total)
         });
-        for _ in 0..passes {
-            let mode = Mode::Predict { average: 0.0, slip: 0.0 };
-            let v = endgame::step(&self.graph, &self.pay, [&unit[0], &unit[1]], regret, &mut [], mode, work);
-            for (i, p) in order.into_iter().enumerate() {
-                self.value[p] = v[i].to_vec();
+        let mut sum = [[0.0; PAIRS]; 2];
+        for _ in 0..rounds {
+            let mut last = [[0.0; PAIRS]; 2];
+            for _ in 0..passes {
+                let mode = Mode::Predict { average: 0.0, slip: 0.0 };
+                let unit = [&unit[0][..], &unit[1]];
+                last = endgame::step(&self.graph, &self.pay, unit, regret, &mut [], mode, work);
+                *visits += 1;
             }
-            *visits += 1;
-            self.visits += 1;
+            sum.iter_mut().zip(&last).for_each(|(sum, v)| add(sum, v));
+        }
+        for (i, p) in order.into_iter().enumerate() {
+            self.value[p] = pick(&self.pairs[p], &sum[i].map(|v| v / rounds as f32));
         }
         if weight > 0.0 {
             self.mean.1 += weight;
             let by = weight / self.mean.1;
             for (mean, v) in self.mean.0.iter_mut().zip(&self.value) {
-                mean.resize(PAIRS, 0.0);
+                mean.resize(v.len(), 0.0);
                 mean.iter_mut().zip(v).for_each(|(m, v)| *m += (v - *m) * by);
             }
         }
-        passes
+        passes * rounds as usize
     }
 }
 
@@ -434,7 +470,16 @@ impl Memory {
 
     fn id(&mut self, p: &Public, shape: Shape) -> u32 {
         let card = |s: u8| [0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 4, 4, 4, 4][s as usize];
-        let score = |s: u8| if s == NO_SCORE { 3 } else { (s >= 26) as u8 + (s >= 31) as u8 };
+        let fine = knob("TABLES", 0.0) == 1.0;
+        let score = |s: u8| {
+            if s == NO_SCORE {
+                9
+            } else if fine {
+                [20u8, 26, 28, 29, 30, 31, 32, 33].iter().filter(|&&x| s >= x).count() as u8
+            } else {
+                (s >= 26) as u8 + (s >= 31) as u8
+            }
+        };
         let envido = match p.envido {
             Envido::Refused { winner } => [1, winner, 0],
             Envido::Accepted { mano, pie, .. } => [2, score(mano), score(pie)],
@@ -442,7 +487,8 @@ impl Memory {
         };
         let near = [0, 1].map(|q| p.need(q).min(6));
         let next = self.tables.len() as u32;
-        let id = *self.ids.entry((shape, p.played[0].map(card), envido, near)).or_insert(next);
+        let cards = if knob("LFINE", 0.0) == 1.0 { p.played[0] } else { p.played[0].map(card) };
+        let id = *self.ids.entry((shape, cards, envido, near)).or_insert(next);
         if id == next {
             self.tables.push((vec![], 0));
         }
@@ -477,7 +523,8 @@ impl Settings {
             refresh: knob("LREFRESH", 1e-4),
             branch: knob("LBRANCH", 3e-5),
             own_above: knob("LOWN", 1e-4),
-            own_megabytes: 250,
+            own_megabytes: knob("LMB", 250.0) as usize,
+            curiosity: knob("LCUR", 0.1),
             slip: knob("LSLIP", 0.002),
             ..Settings::default()
         }
@@ -487,11 +534,11 @@ impl Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            refresh: 5e-5,
-            branch: 1e-4,
+            refresh: knob("REFRESH", 5e-5),
+            branch: knob("BRANCH", 1e-4),
             curiosity: 0.1,
-            own_above: 1e-5,
-            own_megabytes: 400,
+            own_above: knob("ABOVE", 1e-5),
+            own_megabytes: knob("OWN", 400.0) as usize,
             threads: 1,
             slip: 0.002,
             exact: false,
@@ -682,7 +729,7 @@ impl<'a> Solver<'a> {
 
     fn build(&mut self, p: &Public, hands: [Hands; 2], rel: Relation) -> Next {
         if p.trick == 1 {
-            return self.build_leaf(p);
+            return self.build_leaf(p, hands);
         }
         let actor = p.to_act();
         let acts = p.actions();
@@ -792,7 +839,7 @@ impl<'a> Solver<'a> {
         Edge::Show(out)
     }
 
-    fn build_leaf(&mut self, p: &Public) -> Next {
+    fn build_leaf(&mut self, p: &Public, hands: [Hands; 2]) -> Next {
         let (shape, pay) = endgame_of(p, &self.equity, self.center);
         let leader = p.leader as usize;
         let [m, q] = p.played[0];
@@ -801,6 +848,7 @@ impl<'a> Solver<'a> {
             graph: self.shared.graph(shape),
             pay,
             leader,
+            pairs: hands.map(|h| self.shared.pairs_of(h)),
             seen: left(m, q),
             possible: 1.0,
             reach: Default::default(),
@@ -810,9 +858,8 @@ impl<'a> Solver<'a> {
             memory: self.memory.id(p, shape),
             own: None,
             weight: 0.0,
-            visits: 0,
             pending: f32::INFINITY,
-            average: vec![],
+            average: Default::default(),
         });
         let id = self.leaves.len() as u32 - 1;
         self.leaf_ids.insert(*p, id);
@@ -828,7 +875,7 @@ impl<'a> Solver<'a> {
                 self.prior[*you].iter_mut().zip(gate.reach()).for_each(|(to, r)| *to = r);
             }
             self.down(false);
-            self.refresh_leaves(true);
+            self.refresh_leaves(true, 1);
             let value = self.up(Pass::Learn { weight: average });
             if let Some((you, gate, _)) = &mut self.gate {
                 gate.learn(self.value[self.nodes.last().unwrap().reach[*you]..].iter().copied());
@@ -1010,8 +1057,8 @@ impl<'a> Solver<'a> {
                                         l.now[p] = all;
                                         l.possible = if all > 0.0 { sum / all } else { 0.0 };
                                         if sum > 0.0 {
-                                            l.reach[p].resize(PAIRS, 0.0);
-                                            add(&mut l.reach[p], &now);
+                                            l.reach[p].resize(l.pairs[p].len(), 0.0);
+                                            add(&mut l.reach[p], &pick(&l.pairs[p], &now));
                                         }
                                     }
                                 }
@@ -1069,7 +1116,7 @@ impl<'a> Solver<'a> {
         out
     }
 
-    fn refresh_leaves(&mut self, clear: bool) {
+    fn refresh_leaves(&mut self, clear: bool, rounds: u32) {
         let Settings { refresh, curiosity, own_above, own_megabytes, threads, .. } = self.settings;
         // Every line of play spreads the two reaches over 14 cards each.
         let curiosity = curiosity * 7.0 / self.leaves.len() as f32;
@@ -1096,7 +1143,7 @@ impl<'a> Solver<'a> {
                 let bytes = l.graph.floats * 8;
                 if self.own_bytes + bytes <= own_megabytes << 20 {
                     self.own_bytes += bytes;
-                    l.own = Some(shared.clone());
+                    l.own = Some(Box::new(shared.clone()));
                 }
             }
         }
@@ -1126,7 +1173,7 @@ impl<'a> Solver<'a> {
         let mut jobs = parts.into_iter().zip(tables).zip(&mut self.work);
         let run = |((leaves, mut tables), work): ((Vec<&mut Leaf>, Vec<Option<&mut Table>>), &mut Work)| {
             let refresh = |l: &mut Leaf| {
-                let done = l.refresh(tables[l.memory as usize].as_mut().unwrap(), work, weight);
+                let done = l.refresh(tables[l.memory as usize].as_mut().unwrap(), work, weight, rounds);
                 if clear {
                     l.reach = Default::default();
                 }
@@ -1157,7 +1204,8 @@ impl<'a> Solver<'a> {
         trust: f32,
     ) -> Self {
         // Both solvers are in memory for a moment, so free whatever is not carried over.
-        old.leaves.iter_mut().for_each(|l| l.reach = Default::default());
+        old.leaves.iter_mut().for_each(|l| (l.reach, l.value) = Default::default());
+        (old.gates, old.worth) = (vec![], vec![]);
         // Regrets are in match equity. A point can be worth many times less at the new
         // score, and unscaled regrets would then take forever to overcome.
         let scale = swing(&equity, score) / swing(&old.equity, old.score);
@@ -1177,7 +1225,7 @@ impl<'a> Solver<'a> {
     }
 
     fn scale_regrets(&mut self, by: f32) {
-        let own = self.leaves.iter_mut().filter_map(|l| l.own.as_mut());
+        let own = self.leaves.iter_mut().filter_map(|l| l.own.as_deref_mut());
         let tables = own.chain(&mut self.memory.tables).map(|t| &mut t.0);
         for x in tables.chain([&mut self.regret, &mut self.total]).flatten() {
             *x *= by;
@@ -1392,24 +1440,12 @@ impl<'a> Solver<'a> {
         std::mem::swap(&mut self.regret, &mut self.average);
         self.down(true);
         let refresh = std::mem::replace(&mut self.settings.refresh, 1e-6);
-        let mut sums: Vec<[f32; 2 * PAIRS]> = vec![[0.0; 2 * PAIRS]; self.leaves.len()];
-        for _ in 0..rounds {
+        if rounds > 0 {
             self.leaves.iter_mut().for_each(|l| l.pending = 0.0);
-            self.refresh_leaves(false);
-            for (sum, l) in sums.iter_mut().zip(&self.leaves) {
-                sum.iter_mut().zip(l.value.iter().flatten()).for_each(|(s, v)| *s += v / rounds as f32);
-            }
+            self.refresh_leaves(false, rounds);
+        } else {
+            self.leaves.iter_mut().filter(|l| l.mean.1 > 0.0).for_each(|l| l.value.clone_from(&l.mean.0));
         }
-        for (sum, l) in sums.iter().zip(&mut self.leaves) {
-            if rounds == 0 && l.mean.1 > 0.0 {
-                l.value.clone_from(&l.mean.0);
-            } else if rounds > 0 {
-                for (v, s) in l.value.iter_mut().zip(sum.chunks(PAIRS)) {
-                    v.iter_mut().zip(s).for_each(|(v, s)| *v = *s);
-                }
-            }
-        }
-        drop(sums);
         self.settings.refresh = refresh;
         let doors = self.doors();
         let mut worth: Vec<Worth> = doors.iter().map(|&d| self.leaf_worth_of(d)).collect();
@@ -1504,9 +1540,9 @@ impl<'a> Solver<'a> {
             if total < RARE || l.value[p].is_empty() {
                 return vec![];
             }
-            let met = l.graph.mass(&l.reach[1 - p]);
+            let met = l.graph.mass(&spread(&l.pairs[1 - p], &l.reach[1 - p]));
             let center = self.center_for(p);
-            met.iter().zip(&l.value[p]).map(|(m, v)| center + v * total / m.max(1e-20)).map(chance).collect()
+            met.iter().zip(spread(&l.pairs[p], &l.value[p])).map(|(m, v)| center + v * total / m.max(1e-20)).map(chance).collect()
         });
         let chance = [0, 1].map(|p| l.reach[1 - p].iter().sum());
         Worth { public: l.public, hands: [(ENDGAME, 0, PAIRS as u16); 2], values, chance }
@@ -1523,14 +1559,6 @@ impl<'a> Solver<'a> {
         let center = self.center_for(p);
         let values = &self.value[n.reach[p]..];
         met.iter().zip(values).map(|(m, v)| center + v / m.max(1e-20)).map(chance).collect()
-    }
-
-    pub fn stats(&self) -> String {
-        let gb = |n: usize| n as f64 / 1e9;
-        let hold: usize = self.leaves.iter().map(|l| l.reach.iter().chain(&l.value).map(|v| v.capacity() * 4).sum::<usize>()).sum();
-        let own: usize = self.leaves.iter().filter_map(|l| l.own.as_ref()).map(|t| t.0.capacity() * 4).sum();
-        let pairs = |p: usize| { let mut full = 0usize; let mut c = 0usize; for l in &self.leaves { if !l.reach[p].is_empty() || !l.value[p].is_empty() { let v = if l.reach[p].is_empty() { &l.value[p] } else { &l.reach[p] }; c += v.iter().filter(|x| **x != 0.0).count(); full += 1; } } (c, full) };
-        format!("nodes {} floats {} hands {} | leaves {} (struct {:.2} GB, reach+value {:.2} GB) own {:.2} GB tables {} ({:.2} GB) refreshes {} nonzero {:?} {:?}", self.nodes.len(), self.regret.len(), self.reach.len(), self.leaves.len(), gb(self.leaves.len() * std::mem::size_of::<Leaf>()), gb(hold), gb(own), self.memory.tables.len(), gb(self.memory.tables.iter().map(|t| t.0.capacity() * 4).sum()), self.refreshes, pairs(0), pairs(1))
     }
 
     /// The match equity of one point.
@@ -1697,12 +1725,10 @@ impl<'a> Solver<'a> {
                                         let seen = l.public.played[0][1 - p];
                                         let scale = l.seen * l.now[1 - p];
                                         let mut out = [0.0f32; PAIRS];
-                                        if l.value[p].is_empty() {
-                                            return out;
-                                        }
-                                        for (i, c) in sh.classes.pairs.iter().enumerate() {
-                                            out[i] =
-                                                scale * l.value[p][i] * left(seen, c[0]) * left(seen, c[1]);
+                                        for (&i, v) in l.pairs[p].iter().zip(&l.value[p]) {
+                                            let c = sh.classes.pairs[i as usize];
+                                            out[i as usize] =
+                                                scale * v * left(seen, c[0]) * left(seen, c[1]);
                                         }
                                         out
                                     };
@@ -1819,8 +1845,8 @@ impl<'a> Solver<'a> {
         let start = first_trick_end(p);
         match self.leaf_ids.get(&start).map(|&l| &self.leaves[l as usize]) {
             Some(l) => {
-                let learned = l.own.as_ref().unwrap_or(&self.memory.tables[l.memory as usize]);
-                let from = if l.average.is_empty() { &learned.0 } else { &l.average };
+                let learned = l.own.as_deref().unwrap_or(&self.memory.tables[l.memory as usize]);
+                let from = if l.average.is_empty() { &learned.0[..] } else { &l.average };
                 if from.is_empty() {
                     return even(p, h, out);
                 }
