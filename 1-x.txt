@@ -1,3 +1,4 @@
 == 24-24 FINE=0 OWN=2500
 24-24 500s trunk gap 0.0174 early 0.0095 (420 its) own 2705 (2499 MB, least 3.7e-4), 281848 leaves, 6946 tables 1654 MB
 24-24 1000s trunk gap 0.0100 early 0.0051 (855 its) own 2651 (2499 MB, least 1.4e-4), 281848 leaves, 6946 tables 1654 MB
+24-24 1500s trunk gap 0.0080 early 0.0040 (1300 its) own 2619 (2499 MB, least 3.8e-4), 281848 leaves, 6946 tables 1654 MB
