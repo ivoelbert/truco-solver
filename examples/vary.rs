@@ -21,4 +21,6 @@ fn main() {
         println!("{v}: {:.4} (stored {:.4}) {} of {}, {:.0?}", w.after / point, w.before / point, w.solved, w.of, t.elapsed());
         for (k, _) in &set { if *k != "KIND" { unsafe { std::env::remove_var(k) } } }
     }
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    println!("{}", status.lines().filter(|l| l.starts_with("VmHWM") || l.starts_with("VmSwap")).collect::<Vec<_>>().join(" "));
 }

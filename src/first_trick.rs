@@ -464,16 +464,7 @@ impl Memory {
 
     fn id(&mut self, p: &Public, shape: Shape) -> u32 {
         let card = |s: u8| [0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 4, 4, 4, 4][s as usize];
-        let fine = knob("TABLES", 0.0) == 1.0;
-        let score = |s: u8| {
-            if s == NO_SCORE {
-                9
-            } else if fine {
-                [20u8, 26, 28, 29, 30, 31, 32, 33].iter().filter(|&&x| s >= x).count() as u8
-            } else {
-                (s >= 26) as u8 + (s >= 31) as u8
-            }
-        };
+        let score = |s: u8| if s == NO_SCORE { 3 } else { (s >= 26) as u8 + (s >= 31) as u8 };
         let envido = match p.envido {
             Envido::Refused { winner } => [1, winner, 0],
             Envido::Accepted { mano, pie, .. } => [2, score(mano), score(pie)],
@@ -481,15 +472,7 @@ impl Memory {
         };
         let near = [0, 1].map(|q| p.need(q).min(6));
         let next = self.tables.len() as u32;
-        let cards = if knob("LFINE", 0.0) == 1.0 { p.played[0] } else { p.played[0].map(card) };
-        let line = match (knob("KEY", 0.0) as u32, p.envido) {
-            (0, _) => 0,
-            (1, Envido::Accepted { .. }) => 0,
-            (2, _) | (1, _) => p.log,
-            (3, Envido::Accepted { .. }) => 0,
-            _ => p.log * 256 + (p.played[0][0] * 16 + p.played[0][1]) as u64,
-        };
-        let id = *self.ids.entry((shape, cards, envido, near, line)).or_insert(next);
+        let id = *self.ids.entry((shape, p.played[0].map(card), envido, near, match (knob("KEY", 0.0) as u32, p.envido) { (1, Envido::Accepted { .. }) | (0, _) => 0, _ => p.log })).or_insert(next);
         if id == next {
             self.tables.push((vec![], 0));
         }
@@ -504,9 +487,9 @@ pub struct Settings {
     pub branch: f32,
     /// Effort for endgames that only one player would reach, relative to the rest.
     pub curiosity: f32,
-    /// Endgames reached more often than this get their own memory...
+    /// Endgames that either player lets happen more often than this get their own memory...
     pub own_above: f32,
-    /// ...while it fits in this many megabytes.
+    /// ...the likeliest first, while it fits in this many megabytes.
     pub own_megabytes: usize,
     /// Processor cores to use.
     pub threads: usize,
@@ -520,15 +503,7 @@ pub struct Settings {
 impl Settings {
     /// For solving part of a hand while somebody waits.
     pub fn live() -> Self {
-        Settings {
-            refresh: knob("LREFRESH", 1e-4),
-            branch: knob("LBRANCH", 3e-5),
-            own_above: knob("LOWN", 1e-4),
-            own_megabytes: knob("LMB", 250.0) as usize,
-            curiosity: knob("LCUR", 0.1),
-            slip: knob("LSLIP", 0.002),
-            ..Settings::default()
-        }
+        Settings { refresh: knob("LREFRESH", 1e-4), branch: knob("LBRANCH", 3e-5), own_above: knob("LOWN", 1e-4), own_megabytes: knob("LMB", 250.0) as usize, curiosity: knob("LCUR", 0.1), slip: knob("LSLIP", 0.002), ..Settings::default() }
     }
 }
 
@@ -827,7 +802,7 @@ impl<'a> Solver<'a> {
             for (b, &above) in groups.iter().enumerate().skip(m) {
                 let pie = self.shared.scored(hands[1], above, end(b));
                 // Within one group the pie can only win if the group has two scores.
-                if over[1] || pie.len() == 0 || (b == m && (above == 33 || end(b) == above + 1)) {
+                if over[1] || pie.len() == 0 || (b == m && end(b) == above + 1) {
                     continue;
                 }
                 let mut q = *p;
@@ -1117,24 +1092,40 @@ impl<'a> Solver<'a> {
         out
     }
 
+    /// Gives endgames their own memory, the likeliest first. Those that share learn what is
+    /// best on average over quite different ranges, which nobody is really facing.
+    fn assign_own(&mut self) {
+        let Settings { own_above, own_megabytes, .. } = self.settings;
+        // Changing places costs what has been learned, so it takes a clear difference.
+        let rank = |l: &Leaf| if l.own.is_some() { 2.0 * l.weight } else { l.weight };
+        let mut wanted: Vec<&mut Leaf> = self
+            .leaves
+            .iter_mut()
+            .filter(|l| l.own.is_some() || l.weight > own_above)
+            .filter(|l| l.own.is_some() || !self.memory.tables[l.memory as usize].0.is_empty())
+            .collect();
+        wanted.sort_by(|a, b| rank(b).total_cmp(&rank(a)));
+        let mut bytes = 0;
+        let fit = wanted.partition_point(|l| {
+            bytes += l.graph.floats * 8;
+            bytes <= own_megabytes << 20
+        });
+        // First make room, then fill it.
+        wanted[fit..].iter_mut().for_each(|l| l.own = None);
+        for l in &mut wanted[..fit] {
+            let shared = &self.memory.tables[l.memory as usize];
+            l.own.get_or_insert_with(|| Box::new(shared.clone()));
+        }
+        self.own_bytes = wanted[..fit].iter().map(|l| l.graph.floats * 8).sum();
+    }
+
     fn refresh_leaves(&mut self) {
-        let Settings { refresh, curiosity, own_above, own_megabytes, threads, .. } = self.settings;
+        let Settings { refresh, curiosity, threads, .. } = self.settings;
         // Every line of play spreads the two reaches over 14 cards each.
         let curiosity = curiosity * 7.0 / self.leaves.len() as f32;
-        if self.iterations >= 5 && (self.iterations.is_power_of_two() || self.iterations == 5 || self.iterations % 100 == 0) {
-            let mut wanted: Vec<u32> = (0..self.leaves.len() as u32)
-                .filter(|&i| self.leaves[i as usize].own.is_none() && self.leaves[i as usize].weight > own_above)
-                .collect();
-            wanted.sort_by(|a, b| self.leaves[*b as usize].weight.total_cmp(&self.leaves[*a as usize].weight));
-            for i in wanted {
-                let l = &mut self.leaves[i as usize];
-                let shared = &self.memory.tables[l.memory as usize];
-                let bytes = l.graph.floats * 8;
-                if shared.0.is_empty() { continue }
-                if self.own_bytes + bytes > own_megabytes << 20 { break }
-                self.own_bytes += bytes;
-                l.own = Some(Box::new(shared.clone()));
-            }
+        let n = self.iterations;
+        if n >= 5 && (n == 5 || n.is_power_of_two() || n % 100 == 0) {
+            self.assign_own();
         }
         let mut due = vec![false; self.leaves.len()];
         // How much work each shared table has waiting.
@@ -1142,8 +1133,8 @@ impl<'a> Solver<'a> {
         for id in self.open_leaves() {
             let l = &mut self.leaves[id as usize];
             let [a, b] = [l.now[0] * l.possible, l.now[1]];
-            let often = if knob("OWNBY", 1.0) == 1.0 { a.max(b) } else { a * b };
-            l.weight += (often - l.weight) * (1.0 / (self.iterations as f32 + 1.0)).max(0.1);
+            // An opponent can go somewhere on purpose, so either side is enough.
+            l.weight += (match knob("OWNBY", 1.0) as u32 { 0 => a * b, 1 => a.max(b), _ => a * b + knob("MIX", 0.03) * a.max(b) } - l.weight) * (1.0 / (self.iterations as f32 + 1.0)).max(0.1);
             l.pending += a * b + curiosity * (a + b);
             let possible = l.reach.iter().all(|r| r.iter().sum::<f32>() > 0.0);
             if l.pending < refresh || !possible {
@@ -1266,13 +1257,21 @@ impl<'a> Solver<'a> {
             }
         }
         let before: HashMap<Public, u32> = old.leaf_ids.iter().map(|(p, &id)| (key(p), id)).collect();
-        for (p, &id) in &self.leaf_ids {
-            let Some(&o) = before.get(&key(p)) else { continue };
+        let mut pairs: Vec<(u32, u32)> =
+            self.leaf_ids.iter().filter_map(|(p, &id)| Some((id, *before.get(&key(p))?))).collect();
+        let weight = |o: u32| old.leaves[o as usize].weight;
+        pairs.sort_by(|a, b| weight(b.1).total_cmp(&weight(a.1)).then(a.0.cmp(&b.0)));
+        // Leave room for what only matters at the new score.
+        let room = (self.settings.own_megabytes << 20) / 5 * 4;
+        for (id, o) in pairs {
             let (n, o) = (&mut self.leaves[id as usize], &mut old.leaves[o as usize]);
             if n.graph.shape == o.graph.shape {
-                if let Some(own) = o.own.take().filter(|_| o.weight > self.settings.own_above / 3.0) {
-                    self.own_bytes += own.0.len() * 4;
-                    n.own = Some(own);
+                let bytes = n.graph.floats * 8;
+                if self.own_bytes + bytes <= room {
+                    if let Some(own) = o.own.take() {
+                        self.own_bytes += bytes;
+                        n.own = Some(own);
+                    }
                 }
                 // Values stay behind: they belong to the old score, and branches that are
                 // rarely visited would go on using them for a long time.
@@ -1447,23 +1446,11 @@ impl<'a> Solver<'a> {
         self.noted = Some(HashMap::new());
         let own = self.up(Pass::Follow);
         let noted = self.noted.take();
-        let played: Vec<[Vec<f32>; 2]> = doors
-            .iter()
-            .map(|door| {
-                if let Next::Node(id) = door {
-                    [0, 1].map(|p| self.node_worth(*id, p))
-                } else {
-                    Default::default()
-                }
-            })
-            .collect();
         let best = [0, 1].map(|p| {
             let gain = self.up(Pass::Best(p))[p];
-            let ceiling = knob("CEIL", 1.0);
-            for ((door, to), played) in doors.iter().zip(&mut worth).zip(&played) {
+            for (door, to) in doors.iter().zip(&mut worth) {
                 if let Next::Node(id) = door {
                     to.values[p] = self.node_worth(*id, p);
-                    to.values[p].iter_mut().zip(&played[p]).for_each(|(b, own)| *b = own + ceiling * (*b - own));
                     let n = &self.nodes[*id as usize];
                     to.chance[p] = self.reach[n.reach[1 - p]..][..n.hands[1 - p].len()].iter().sum();
                 }
@@ -1557,22 +1544,6 @@ impl<'a> Solver<'a> {
         let center = self.center_for(p);
         let values = &self.value[n.reach[p]..];
         met.iter().zip(values).map(|(m, v)| center + v / m.max(1e-20)).map(chance).collect()
-    }
-
-    pub fn needs(&self) -> String {
-        let mut a = [(0usize, 0usize); 2];
-        let mut by: std::collections::BTreeMap<(String, u8, bool), (usize, usize)> = Default::default();
-        for l in &self.leaves {
-            let k = matches!(l.public.envido, Envido::Accepted { .. }) as usize;
-            a[k].0 += 1;
-            a[k].1 += l.graph.floats * 8;
-            let e = by.entry((format!("{k} {:?}", l.graph.shape), l.graph.shape.stake, true)).or_default();
-            e.0 += 1;
-            e.1 = l.graph.floats * 8;
-        }
-        let mut out = format!("open/refused: {} leaves {:.1} GB; accepted: {} leaves {:.1} GB\n", a[0].0, a[0].1 as f64 / 1e9, a[1].0, a[1].1 as f64 / 1e9);
-        for (k, v) in by { out += &format!("   {} : {} x {} KB\n", k.0, v.0, v.1 >> 10); }
-        out
     }
 
     pub fn stats(&self) -> String {
