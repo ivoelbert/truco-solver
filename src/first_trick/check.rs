@@ -199,6 +199,19 @@ impl Job {
         s.protect(self.against, |k| self.worth[k as usize]);
         s.run(iterations);
         let best = s.best_answer(self.against);
+        if knob("DIAG", 0.0) == 1.0 {
+            let point = s.point();
+            let mut rows: Vec<(f32, f32, f32, u16)> = classes[self.against].clone().zip(&best).map(|(k, &(v, m))| {
+                (v / m.max(1e-20) - self.worth[k as usize], m, self.worth[k as usize], k)
+            }).collect();
+            let prob = |k: u16| shared.classes.prob[k as usize];
+            let mean: f32 = rows.iter().map(|r| r.0.max(0.0) * r.1 * prob(r.3)).sum::<f32>() / point;
+            let slack: f32 = rows.iter().map(|r| (-r.0).max(0.0) * r.1 * prob(r.3)).sum::<f32>() / point;
+            let on: f32 = rows.iter().map(|r| r.0 * r.1 * self.weights[self.against][r.3 as usize]).sum::<f32>() / point / sum(self.against).max(1e-20);
+            rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let top: Vec<String> = rows.iter().filter(|r| r.1 > 1e-3).take(4).map(|r| format!("{:?}e{} +{:.3} (worth {:.3}, w {:.1e})", shared.classes.cards[r.3 as usize], shared.classes.envido[r.3 as usize], r.0 / point, r.2, self.weights[self.against][r.3 as usize])).collect();
+            eprintln!("DIAG {:.4} total, chance {:.3} other {:.3} against {} mean excess {mean:.4} slack {slack:.4} on range {on:.4}; log {:o} env {:?} played {:?} raised {} stake {} | {}", mean * self.chance, self.chance, sum(self.against), self.against, self.public.log, self.public.envido, self.public.played[0], self.public.raised_by, self.public.stake, top.join("; "));
+        }
         Some(classes[self.against].clone().zip(best).map(|(k, (v, m))| (k, v * total, m * total)).collect())
     }
 }

@@ -684,7 +684,8 @@ impl RealEndgame {
             *met *= worth(pair.map(|c| t.deck[c as usize]));
         }
         let range = t.reach[against].clone();
-        self.gate = Some((against, Gate::new(range.as_flattened(), old.into_flattened()), range));
+        let dealt = range.as_flattened().iter().map(|&r| (r > 0.0) as u8 as f32);
+        self.gate = Some((against, Gate::new(range.as_flattened(), dealt, old.into_flattened()), range));
     }
 
     /// `(value for L, average gain of a perfect opponent)`, per hand that gets here.

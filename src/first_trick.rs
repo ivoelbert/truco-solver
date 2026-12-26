@@ -530,7 +530,7 @@ impl Default for Settings {
         Settings {
             refresh: knob("REFRESH", 5e-5),
             branch: knob("BRANCH", 1e-4),
-            curiosity: 0.1,
+            curiosity: knob("CURIOSITY", 0.1),
             own_above: knob("ABOVE", 1e-5),
             own_megabytes: knob("OWN", 400.0) as usize,
             threads: 1,
@@ -1443,7 +1443,7 @@ impl<'a> Solver<'a> {
             .collect();
         let best = [0, 1].map(|p| {
             let gain = self.up(Pass::Best(p))[p];
-            let ceiling = knob("CEIL", 0.5);
+            let ceiling = knob("CEIL", 1.0);
             for ((door, to), played) in doors.iter().zip(&mut worth).zip(&played) {
                 if let Next::Node(id) = door {
                     to.values[p] = self.node_worth(*id, p);
@@ -1520,7 +1520,11 @@ impl<'a> Solver<'a> {
             }
             let met = l.graph.mass(&spread(&l.pairs[1 - p], &l.reach[1 - p]));
             let center = self.center_for(p);
-            met.iter().zip(spread(&l.pairs[p], &l.value[p])).map(|(m, v)| center + v * total / m.max(1e-20)).map(chance).collect()
+            met.iter()
+                .zip(spread(&l.pairs[p], &l.value[p]))
+                .map(|(m, v)| center + v * total / m.max(1e-20))
+                .map(chance)
+                .collect()
         });
         let chance = [0, 1].map(|p| l.reach[1 - p].iter().sum());
         Worth { public: l.public, hands: [(ENDGAME, 0, PAIRS as u16); 2], values, chance }
@@ -1569,7 +1573,9 @@ impl<'a> Solver<'a> {
         let hands = self.shared.slice(n.hands[against]).iter().zip(met);
         let old = hands.map(|(&(k, ..), met)| (worth(k) - center) * met).collect();
         let range = self.prior[against].clone();
-        self.gate = Some((against, Gate::new(&range, old), range));
+        let dealt =
+            self.shared.slice(n.hands[against]).iter().map(|&(k, ..)| self.shared.classes.prob[k as usize]);
+        self.gate = Some((against, Gate::new(&range, dealt, old), range));
     }
 
     fn up(&mut self, pass: Pass) -> [f32; 2] {
@@ -1705,8 +1711,7 @@ impl<'a> Solver<'a> {
                                         let mut out = [0.0f32; PAIRS];
                                         for (&i, v) in l.pairs[p].iter().zip(&l.value[p]) {
                                             let c = sh.classes.pairs[i as usize];
-                                            out[i as usize] =
-                                                scale * v * left(seen, c[0]) * left(seen, c[1]);
+                                            out[i as usize] = scale * v * left(seen, c[0]) * left(seen, c[1]);
                                         }
                                         out
                                     };

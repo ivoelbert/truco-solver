@@ -17,15 +17,16 @@ pub struct Gate {
 }
 
 impl Gate {
-    /// `range` is how likely the opponent's hands are, 0 for impossible ones. `old` must be
-    /// in the same units as the values given to `learn`.
-    pub fn new(range: &[f32], old: Vec<f32>) -> Gate {
+    /// `range` is how likely the opponent's hands are after what has been played, and `dealt`
+    /// how likely before that, 0 for impossible ones. `old` must be in the same units as the
+    /// values given to `learn`.
+    pub fn new(range: &[f32], dealt: impl Iterator<Item = f32> + Clone, old: Vec<f32>) -> Gate {
         #[allow(non_snake_case)]
-        let (STAY, SPREAD) = (crate::first_trick::knob("STAY", 0.5), crate::first_trick::knob("SPREAD", 0.25));
-        let total: f32 = range.iter().sum();
-        let each = SPREAD * total / range.iter().filter(|r| **r > 0.0).count().max(1) as f32;
-        let choice = |r: f32| if r > 0.0 { r * (1.0 - SPREAD) + each } else { 0.0 };
-        let reach = range.iter().map(|&r| [STAY * r, (1.0 - STAY) * choice(r)]).collect();
+        let (STAY, SPREAD) = (crate::first_trick::knob("STAY", 0.0), crate::first_trick::knob("SPREAD", 0.25));
+        // A hand that should never be here could still turn up.
+        let spread = SPREAD * range.iter().sum::<f32>() / dealt.clone().sum::<f32>().max(1e-20);
+        let choice = |(&r, d): (&f32, f32)| r * (1.0 - SPREAD) + d * spread;
+        let reach = range.iter().zip(dealt).map(|x| [STAY * x.0, (1.0 - STAY) * choice(x)]).collect();
         Gate { old, reach, regret: vec![[0.0; 2]; range.len()] }
     }
 
