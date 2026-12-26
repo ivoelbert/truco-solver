@@ -33,8 +33,21 @@ fn buckets(pot: u8) -> &'static [u8] {
     if fine == 1.0 {
         return &[0, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33];
     }
-    if fine == 2.0 && pot <= 3 {
-        return &[0, 20, 24, 26, 27, 28, 29, 30, 31, 32, 33];
+    const ALL: &[u8] = &[0, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33];
+    const MOST: &[u8] = &[0, 20, 24, 26, 27, 28, 29, 30, 31, 32, 33];
+    const SOME: &[u8] = &[0, 20, 26, 28, 30, 31, 32, 33];
+    const FEW: &[u8] = &[0, 26, 29, 31, 33];
+    match (fine as u32, pot) {
+        (2, 0..=3) => return MOST,
+        (3, 0..=3) => return ALL,
+        (3, 4..=5) => return SOME,
+        (4, 0..=3) => return ALL,
+        (4, 4..=5) => return MOST,
+        (4, _) => return FEW,
+        (5, 0..=3) => return ALL,
+        (5, 4..=5) => return ALL,
+        (5, _) => return SOME,
+        _ => {}
     }
     match pot {
         0..=3 => &[0, 20, 26, 29, 31, 33],
@@ -1510,6 +1523,14 @@ impl<'a> Solver<'a> {
         let center = self.center_for(p);
         let values = &self.value[n.reach[p]..];
         met.iter().zip(values).map(|(m, v)| center + v / m.max(1e-20)).map(chance).collect()
+    }
+
+    pub fn stats(&self) -> String {
+        let gb = |n: usize| n as f64 / 1e9;
+        let hold: usize = self.leaves.iter().map(|l| l.reach.iter().chain(&l.value).map(|v| v.capacity() * 4).sum::<usize>()).sum();
+        let own: usize = self.leaves.iter().filter_map(|l| l.own.as_ref()).map(|t| t.0.capacity() * 4).sum();
+        let pairs = |p: usize| { let mut full = 0usize; let mut c = 0usize; for l in &self.leaves { if !l.reach[p].is_empty() || !l.value[p].is_empty() { let v = if l.reach[p].is_empty() { &l.value[p] } else { &l.reach[p] }; c += v.iter().filter(|x| **x != 0.0).count(); full += 1; } } (c, full) };
+        format!("nodes {} floats {} hands {} | leaves {} (struct {:.2} GB, reach+value {:.2} GB) own {:.2} GB tables {} ({:.2} GB) refreshes {} nonzero {:?} {:?}", self.nodes.len(), self.regret.len(), self.reach.len(), self.leaves.len(), gb(self.leaves.len() * std::mem::size_of::<Leaf>()), gb(hold), gb(own), self.memory.tables.len(), gb(self.memory.tables.iter().map(|t| t.0.capacity() * 4).sum()), self.refreshes, pairs(0), pairs(1))
     }
 
     /// The match equity of one point.
