@@ -1,1 +1,2 @@
 == 24-24 FINE=3 OWN=2500
+24-24 500s trunk gap 0.0341 early 0.0149 (445 its) own 3244 (2499 MB, least 9.6e-5), 1090544 leaves, 6946 tables 1654 MB
