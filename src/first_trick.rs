@@ -28,6 +28,14 @@ pub fn knob(name: &str, default: f32) -> f32 {
 /// First score of each group of declared envido scores. Large pots are rare, so they
 /// make do with fewer groups.
 fn buckets(pot: u8) -> &'static [u8] {
+    static FINE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    let fine = *FINE.get_or_init(|| knob("FINE", 0.0));
+    if fine == 1.0 {
+        return &[0, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33];
+    }
+    if fine == 2.0 && pot <= 3 {
+        return &[0, 20, 24, 26, 27, 28, 29, 30, 31, 32, 33];
+    }
     match pot {
         0..=3 => &[0, 20, 26, 29, 31, 33],
         4..=5 => &[0, 26, 30, 32],
@@ -758,7 +766,7 @@ impl<'a> Solver<'a> {
             for (b, &above) in groups.iter().enumerate().skip(m) {
                 let pie = self.shared.scored(hands[1], above, end(b));
                 // Within one group the pie can only win if the group has two scores.
-                if over[1] || pie.len() == 0 || (b == m && above == 33) {
+                if over[1] || pie.len() == 0 || (b == m && (above == 33 || end(b) == above + 1)) {
                     continue;
                 }
                 let mut q = *p;
