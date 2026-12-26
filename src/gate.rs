@@ -6,36 +6,33 @@
 //! opponent may choose between playing on and taking what it was worth before. What
 //! survives that is about as hard to beat as the old solution, or harder.
 
-/// Share of the opponent's hands that play on no matter what, so that the solution is also
-/// good against what is really expected.
-const STAY: f32 = 0.5;
-/// Of those with a choice, the share that is spread over all hands, likely or not.
+/// The share of the opponent's hands that is spread over all of them, likely or not.
 const SPREAD: f32 = 0.25;
 
 pub struct Gate {
     /// What each hand was worth before.
     old: Vec<f32>,
-    /// How much each hand counts: the part that plays on, and the part with a choice.
-    reach: Vec<[f32; 2]>,
+    /// How likely each hand is taken to be.
+    reach: Vec<f32>,
     /// Regrets for playing on and for not.
     regret: Vec<[f32; 2]>,
 }
 
 impl Gate {
-    /// `range` is how likely the opponent's hands are, 0 for impossible ones. `old` must be
-    /// in the same units as the values given to `learn`.
-    pub fn new(range: &[f32], old: Vec<f32>) -> Gate {
-        let total: f32 = range.iter().sum();
-        let each = SPREAD * total / range.iter().filter(|r| **r > 0.0).count().max(1) as f32;
-        let choice = |r: f32| if r > 0.0 { r * (1.0 - SPREAD) + each } else { 0.0 };
-        let reach = range.iter().map(|&r| [STAY * r, (1.0 - STAY) * choice(r)]).collect();
+    /// `range` is how likely the opponent's hands are after what has been played, and `dealt`
+    /// how likely before that, 0 for impossible ones. `old` must be in the same units as the
+    /// values given to `learn`.
+    pub fn new(range: &[f32], dealt: impl Iterator<Item = f32> + Clone, old: Vec<f32>) -> Gate {
+        // A hand that should never be here could still turn up.
+        let spread = SPREAD * range.iter().sum::<f32>() / dealt.clone().sum::<f32>().max(1e-20);
+        let reach = range.iter().zip(dealt).map(|(r, d)| r * (1.0 - SPREAD) + d * spread).collect();
         Gate { old, reach, regret: vec![[0.0; 2]; range.len()] }
     }
 
     /// How likely each hand is to be there and to play on.
     pub fn reach(&self) -> impl Iterator<Item = f32> + '_ {
         // Never quite 0, so that the solver keeps learning how to play every hand.
-        self.reach.iter().zip(&self.regret).map(|([stay, choice], r)| stay + choice * on(r).max(1e-3))
+        self.reach.iter().zip(&self.regret).map(|(reach, r)| reach * on(r).max(1e-3))
     }
 
     /// Takes in what playing on turned out to be worth.
