@@ -1,2 +1,1 @@
-w() { echo "== $*"; s=$1 t=$2 i=$3 l=$4; shift 4; env "$@" $BIN/examples/whole $WORK $s $t $i $l; }
-w 27-26 1300 100 1300 FINE=1
+FINE=0 $BIN/examples/vary $WORK 12-15 900 600 KIND=1,ITS=200 KIND=1,ITS=200,LOWN=1e-7,LMB=2000 KIND=1,ITS=200,STAY=0,CEIL=1
