@@ -74,7 +74,7 @@ impl Solver<'_> {
     /// What the hands of a player get at the start against the average strategy, if they
     /// answer perfectly: `(value, chance to meet)` by hand.
     fn best_answer(&mut self, p: usize) -> Vec<(f32, f32)> {
-        self.measure(0);
+        self.gap();
         std::mem::swap(&mut self.regret, &mut self.average);
         self.up(Pass::Best(p));
         std::mem::swap(&mut self.regret, &mut self.average);
@@ -125,7 +125,7 @@ impl Solver<'_> {
     /// once the envido is settled, for as many situations as `seconds` allow. The rest keep
     /// their stored solution.
     pub fn whole_gap(&mut self, iterations: u32, seconds: f64) -> Whole {
-        self.measure(20);
+        self.gap();
         std::mem::swap(&mut self.regret, &mut self.average);
         let own: f32 = self.up(Pass::Follow).iter().sum();
         let jobs = self.jobs();

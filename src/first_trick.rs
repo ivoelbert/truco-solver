@@ -396,7 +396,8 @@ struct Leaf {
     possible: f32,
     /// Value per pair, given that the opponent gets here. Empty until the first visit.
     value: [Vec<f32>; 2],
-    /// The average of that so far, weighted like the average strategy, and its weight.
+    /// The average of that so far, weighted like the average strategy, and its weight. The
+    /// strategy that is learning now swings around the solution, and this does not.
     mean: ([Vec<f32>; 2], f32),
     /// Similar endgames learn together, though each is valued on its own ranges.
     memory: u32,
@@ -412,9 +413,8 @@ struct Leaf {
 
 impl Leaf {
     /// Learns a little more about an endgame and values it. Returns how many passes it took.
-    /// With a `weight`, keeps an average of the values too. Does it all `rounds` times and
-    /// takes the average value.
-    fn refresh(&mut self, shared: &mut Table, work: &mut Work, weight: f32, rounds: u32) -> usize {
+    /// Averages the values too, with this `weight`.
+    fn refresh(&mut self, shared: &mut Table, work: &mut Work, weight: f32) -> usize {
         let (regret, visits) = self.own.as_deref_mut().unwrap_or(shared);
         // The first visits have nothing to build on, so give them a head start.
         let passes = if *visits == 0 { 10 } else { 1 };
@@ -424,29 +424,23 @@ impl Leaf {
             let total: f32 = self.reach[p].iter().sum();
             spread(&self.pairs[p], &self.reach[p]).map(|x| x / total)
         });
-        let mut sum = [[0.0; PAIRS]; 2];
-        for _ in 0..rounds {
-            let mut last = [[0.0; PAIRS]; 2];
-            for _ in 0..passes {
-                let mode = Mode::Predict { average: 0.0, slip: 0.0 };
-                let unit = [&unit[0][..], &unit[1]];
-                last = endgame::step(&self.graph, &self.pay, unit, regret, &mut [], mode, work);
-                *visits += 1;
-            }
-            sum.iter_mut().zip(&last).for_each(|(sum, v)| add(sum, v));
+        let mut last = [[0.0; PAIRS]; 2];
+        for _ in 0..passes {
+            let mode = Mode::Predict { average: 0.0, slip: 0.0 };
+            let unit = [&unit[0][..], &unit[1]];
+            last = endgame::step(&self.graph, &self.pay, unit, regret, &mut [], mode, work);
+            *visits += 1;
         }
-        for (i, p) in order.into_iter().enumerate() {
-            self.value[p] = pick(&self.pairs[p], &sum[i].map(|v| v / rounds as f32));
+        for (v, p) in last.iter().zip(order) {
+            self.value[p] = pick(&self.pairs[p], v);
         }
-        if weight > 0.0 {
-            self.mean.1 += weight;
-            let by = weight / self.mean.1;
-            for (mean, v) in self.mean.0.iter_mut().zip(&self.value) {
-                mean.resize(v.len(), 0.0);
-                mean.iter_mut().zip(v).for_each(|(m, v)| *m += (v - *m) * by);
-            }
+        self.mean.1 += weight;
+        let by = weight / self.mean.1;
+        for (mean, v) in self.mean.0.iter_mut().zip(&self.value) {
+            mean.resize(v.len(), 0.0);
+            mean.iter_mut().zip(v).for_each(|(m, v)| *m += (v - *m) * by);
         }
-        passes * rounds as usize
+        passes
     }
 }
 
@@ -875,7 +869,7 @@ impl<'a> Solver<'a> {
                 self.prior[*you].iter_mut().zip(gate.reach()).for_each(|(to, r)| *to = r);
             }
             self.down(false);
-            self.refresh_leaves(true, 1);
+            self.refresh_leaves();
             let value = self.up(Pass::Learn { weight: average });
             if let Some((you, gate, _)) = &mut self.gate {
                 gate.learn(self.value[self.nodes.last().unwrap().reach[*you]..].iter().copied());
@@ -1116,7 +1110,7 @@ impl<'a> Solver<'a> {
         out
     }
 
-    fn refresh_leaves(&mut self, clear: bool, rounds: u32) {
+    fn refresh_leaves(&mut self) {
         let Settings { refresh, curiosity, own_above, own_megabytes, threads, .. } = self.settings;
         // Every line of play spreads the two reaches over 14 cards each.
         let curiosity = curiosity * 7.0 / self.leaves.len() as f32;
@@ -1147,8 +1141,7 @@ impl<'a> Solver<'a> {
                 }
             }
         }
-        // Questions are answered from these averages. Solving in advance has no use for them.
-        let weight = if clear && self.settings.exact { average_weight(self.iterations) } else { 0.0 };
+        let weight = average_weight(self.iterations + 1);
         // Endgames that share a table stay on one thread, in order, so that results do not
         // depend on timing.
         let mut order: Vec<usize> = (0..load.len()).filter(|&t| load[t] > 0).collect();
@@ -1173,10 +1166,8 @@ impl<'a> Solver<'a> {
         let mut jobs = parts.into_iter().zip(tables).zip(&mut self.work);
         let run = |((leaves, mut tables), work): ((Vec<&mut Leaf>, Vec<Option<&mut Table>>), &mut Work)| {
             let refresh = |l: &mut Leaf| {
-                let done = l.refresh(tables[l.memory as usize].as_mut().unwrap(), work, weight, rounds);
-                if clear {
-                    l.reach = Default::default();
-                }
+                let done = l.refresh(tables[l.memory as usize].as_mut().unwrap(), work, weight);
+                l.reach = Default::default();
                 done
             };
             leaves.into_iter().map(refresh).sum::<usize>()
@@ -1204,7 +1195,7 @@ impl<'a> Solver<'a> {
         trust: f32,
     ) -> Self {
         // Both solvers are in memory for a moment, so free whatever is not carried over.
-        old.leaves.iter_mut().for_each(|l| (l.reach, l.value) = Default::default());
+        old.leaves.iter_mut().for_each(|l| (l.reach, l.value, l.mean) = Default::default());
         (old.gates, old.worth) = (vec![], vec![]);
         // Regrets are in match equity. A point can be worth many times less at the new
         // score, and unscaled regrets would then take forever to overcome.
@@ -1278,7 +1269,7 @@ impl<'a> Solver<'a> {
     /// strategy.
     pub fn action_values(&mut self, p: &Public, h: &Holding) -> Option<Vec<f32>> {
         if self.noted.is_none() {
-            self.measure(if self.settings.exact { 0 } else { 30 });
+            self.gap();
         }
         let &id = self.node_ids.get(p)?;
         let n = &self.nodes[id as usize];
@@ -1428,25 +1419,12 @@ impl<'a> Solver<'a> {
     /// as given: `(average gain, value, gain if only deviating before the envido is
     /// settled)`.
     pub fn gap(&mut self) -> (f64, f64, f64) {
-        self.measure(3)
-    }
-
-    /// Like `gap`, with endgame values averaged over this many iterations, or with 0 over
-    /// all of the solving so far.
-    fn measure(&mut self, rounds: u32) -> (f64, f64, f64) {
         if let Some((you, _, range)) = &self.gate {
             self.prior[*you].copy_from_slice(range);
         }
         std::mem::swap(&mut self.regret, &mut self.average);
         self.down(true);
-        let refresh = std::mem::replace(&mut self.settings.refresh, 1e-6);
-        if rounds > 0 {
-            self.leaves.iter_mut().for_each(|l| l.pending = 0.0);
-            self.refresh_leaves(false, rounds);
-        } else {
-            self.leaves.iter_mut().filter(|l| l.mean.1 > 0.0).for_each(|l| l.value.clone_from(&l.mean.0));
-        }
-        self.settings.refresh = refresh;
+        self.leaves.iter_mut().filter(|l| l.mean.1 > 0.0).for_each(|l| l.value.clone_from(&l.mean.0));
         let doors = self.doors();
         let mut worth: Vec<Worth> = doors.iter().map(|&d| self.leaf_worth_of(d)).collect();
         self.leaves.iter_mut().for_each(|l| l.reach = Default::default());
@@ -1574,7 +1552,7 @@ impl<'a> Solver<'a> {
     /// What each pair of cards is worth to a player in the endgame that starts here.
     pub fn endgame_worth(&mut self, p: &Public, player: usize) -> Option<Vec<f32>> {
         if self.noted.is_none() {
-            self.measure(if self.settings.exact { 0 } else { 30 });
+            self.gap();
         }
         let id = *self.leaf_ids.get(&if self.settings.exact { *p } else { canonical(p) })?;
         let door = self.worth.iter().find(|w| w.public == self.leaves[id as usize].public)?;
