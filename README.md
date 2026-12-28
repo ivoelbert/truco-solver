@@ -108,7 +108,7 @@ strategy fixed and known. At a true equilibrium that is zero.
 | Tricks two and three on the real deck | 0.004 to 0.005 |
 | Whole hand | 0.004 to 0.012 |
 
-The first two come from the solver's own model of the game, over the 714 scores where a point
+The first two come from the solver's own model of the game, over the 719 scores where a point
 matters. The third is an independent check with real cards at 24-24 and 12-15
 (`examples/live.rs`), and assumes the first trick was played normally.
 
