@@ -12,12 +12,14 @@ The exact rules, including two that vary between tables, are in
 ## What the answers mean
 
 ```
-$ truco-solver ask data 28-28 mano "3e 1b 5c"
- 93.7%  costs  0.00%  play 5c
-  6.3%  costs  0.36%  play 3e
-  0.0%  costs  2.89%  play 1b
-  0.0%  costs  1.00%  truco
-  0.0%  costs  2.25%  envido
+$ truco-solver ask data 24-24 mano "3e 1b 5c"
+ 12.5%  costs  0.04%  play 5c
+  9.4%  costs  0.01%  play 3e
+  0.0%  costs  1.69%  play 1b
+  0.0%  costs  0.25%  truco
+ 76.6%  costs  0.01%  envido
+  1.6%  costs  0.00%  real envido
+  0.0%  costs  4.00%  falta envido
 ```
 
 The first number is how often to make the move. The second is the chance of winning the
@@ -32,7 +34,7 @@ from luck and the advantage of being mano. It does not try to exploit weak playe
 Needs a stable [Rust](https://rustup.rs) toolchain.
 
 ```sh
-cargo run --release -- sweep data          # solve every score; takes hours, can be resumed
+cargo run --release -- sweep data          # solve every score; takes days, can be resumed
 cargo run --release -- ask data 12-20 pie "7e 6e 1b" 3c envido no truco
 scripts/build-web.sh data                  # the web page, into dist/
 cargo test
@@ -42,6 +44,10 @@ Scores are always `mano-pie`. Events go in the order they happened, for both pla
 cards, `envido`, `real`, `falta`, `truco` (also for retruco and vale cuatro), `quiero`,
 `no`. After an accepted envido, add the declared scores with the mano's first, such as
 `27/buenas` or `27/30`.
+
+Solving takes up to 7 GB of memory. The published solution took about 5 to 8 minutes for each
+of the 900 scores on two cores, and twice that for the weakest ones. Several machines can
+share the work with `sweep --only`.
 
 The page needs the `wasm32-unknown-unknown` target (`rustup target add`) and any static
 file server. It runs entirely in the browser.
@@ -64,6 +70,11 @@ Solving on the spot has a catch: the opponent may have played in an odd way to g
 with hands that nobody expects. So the stored solution also notes what every hand was worth
 when the envido was settled, and the solver looks for a strategy that gives none of them
 more than that ("safe" solving).
+
+Tricks two and three have hundreds of thousands of public situations at each score. All of
+them take part, but there is only memory for the likeliest few thousand to learn on their
+own, counting those that one player alone could bring about. The others share what they learn
+with similar ones.
 
 The algorithm is predictive CFR+, over every hand of both players at each step, with no
 sampling. Players maximise the chance of winning the match, not points: scores are solved
@@ -92,18 +103,20 @@ strategy fixed and known. At a true equilibrium that is zero.
 
 | | Points per hand |
 |---|---|
-| Until the envido is settled, typical score | 0.011 |
-| Until the envido is settled, worst score | 0.044 |
-| Tricks two and three on the real deck | 0.003 to 0.005 |
-| Whole hand, early and middle of the match | 0.03 to 0.05 |
-| Whole hand, near the end of the match | 0.014 to 0.03 |
+| Until the envido is settled, typical score | 0.005 |
+| Until the envido is settled, worst score | 0.033 |
+| Tricks two and three on the real deck | 0.004 to 0.005 |
+| Whole hand | 0.004 to 0.012 |
 
-The first two come from the solver's own model of the game, over the scores where a point
-matters. The third is an independent check with real cards at three scores
-(`examples/live.rs`), and assumes the first trick was played normally. The whole-hand
-figures let the opponent deviate anywhere (`examples/whole.rs`). They were measured at six
-scores, on solutions made from scratch for the purpose. Outside 14-28 there was only time
-to solve the most frequent situations again.
+The first two come from the solver's own model of the game, over the 714 scores where a point
+matters. The third is an independent check with real cards at 24-24 and 12-15
+(`examples/live.rs`), and assumes the first trick was played normally.
+
+The whole-hand figures let the opponent deviate anywhere (`examples/whole.rs`). They were
+measured at 24-24, 12-15, 27-26 and 14-28, on solutions made for the purpose with about the
+same work as the published ones. There was only time to solve the most frequent situations
+after the envido again, and the rest count with their stored solution, so take them as an
+indication.
 
 Differences between moves under 0.3% of match-winning chance are within the error, and more
 than that after moves that are rarely right.

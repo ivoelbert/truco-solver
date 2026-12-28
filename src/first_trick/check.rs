@@ -37,13 +37,12 @@ impl Solver<'_> {
         self.down(true);
         std::mem::swap(&mut self.regret, &mut self.average);
         for l in &mut self.leaves {
-            l.reach.iter_mut().for_each(|r| r.resize(PAIRS, 0.0));
             let sums = [0, 1].map(|p| l.reach[p].iter().sum::<f32>());
             let order = [l.leader, 1 - l.leader];
             // A trace of every hand, so that nothing is left undefined.
             let unit = order.map(|p| {
                 let total = sums[p].max(1e-12);
-                l.reach[p].iter().map(|x| x / total + 1e-5).collect::<Vec<_>>()
+                spread(&l.pairs[p], &l.reach[p]).map(|x| x / total + 1e-5).to_vec()
             });
             // Endgames that hardly ever happen need less care.
             let often = (sums[0] * sums[1]) as f64 > 1e-7;
@@ -51,9 +50,9 @@ impl Solver<'_> {
             e.run(if often { iterations } else { iterations / 5 });
             let v = e.pass(endgame::Mode::Average);
             for (i, p) in order.into_iter().enumerate() {
-                l.value[p] = v[i].to_vec();
+                l.value[p] = pick(&l.pairs[p], &v[i]);
             }
-            l.average = e.average;
+            l.average = e.average.into();
         }
     }
 
@@ -75,7 +74,7 @@ impl Solver<'_> {
     /// What the hands of a player get at the start against the average strategy, if they
     /// answer perfectly: `(value, chance to meet)` by hand.
     fn best_answer(&mut self, p: usize) -> Vec<(f32, f32)> {
-        self.measure(0);
+        self.gap();
         std::mem::swap(&mut self.regret, &mut self.average);
         self.up(Pass::Best(p));
         std::mem::swap(&mut self.regret, &mut self.average);
@@ -123,7 +122,7 @@ impl Solver<'_> {
     /// once the envido is settled, for as many situations as `seconds` allow. The rest keep
     /// their stored solution.
     pub fn whole_gap(&mut self, iterations: u32, seconds: f64) -> Whole {
-        self.measure(20);
+        self.gap();
         std::mem::swap(&mut self.regret, &mut self.average);
         let own: f32 = self.up(Pass::Follow).iter().sum();
         let jobs = self.jobs();

@@ -6,10 +6,7 @@
 //! opponent may choose between playing on and taking what it was worth before. What
 //! survives that is about as hard to beat as the old solution, or harder.
 
-/// Share of the opponent's hands that play on no matter what, so that the solution is also
-/// good against what is really expected.
-const STAY: f32 = 0.5;
-/// Of those with a choice, the share that is spread over all hands, likely or not.
+/// The share of the opponent's hands that is spread over all of them, likely or not.
 const SPREAD: f32 = 0.25;
 
 pub struct Gate {
@@ -22,13 +19,16 @@ pub struct Gate {
 }
 
 impl Gate {
-    /// `range` is how likely the opponent's hands are, 0 for impossible ones. `old` must be
-    /// in the same units as the values given to `learn`.
-    pub fn new(range: &[f32], old: Vec<f32>) -> Gate {
-        let total: f32 = range.iter().sum();
-        let each = SPREAD * total / range.iter().filter(|r| **r > 0.0).count().max(1) as f32;
-        let choice = |r: f32| if r > 0.0 { r * (1.0 - SPREAD) + each } else { 0.0 };
-        let reach = range.iter().map(|&r| [STAY * r, (1.0 - STAY) * choice(r)]).collect();
+    /// `range` is how likely the opponent's hands are after what has been played, and `dealt`
+    /// how likely before that, 0 for impossible ones. `old` must be in the same units as the
+    /// values given to `learn`. `stay` is the share of the opponent's hands that play on no
+    /// matter what: more makes the solution better against what is really expected, and less
+    /// makes it safer.
+    pub fn new(stay: f32, range: &[f32], dealt: impl Iterator<Item = f32> + Clone, old: Vec<f32>) -> Gate {
+        // A hand that should never be here could still turn up.
+        let spread = SPREAD * range.iter().sum::<f32>() / dealt.clone().sum::<f32>().max(1e-20);
+        let choice = |(&r, d): (&f32, f32)| r * (1.0 - SPREAD) + d * spread;
+        let reach = range.iter().zip(dealt).map(|x| [stay * x.0, (1.0 - stay) * choice(x)]).collect();
         Gate { old, reach, regret: vec![[0.0; 2]; range.len()] }
     }
 

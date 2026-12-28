@@ -545,6 +545,9 @@ fn swapped(cards: &[Card]) -> bool {
     matches!(cards, [a, b] if order(a) > order(b))
 }
 
+/// Share of the opponent's hands that play on no matter what, when solving safely.
+const STAY: f32 = 0.5;
+
 impl RealEndgame {
     /// `hands` are both players' remaining pairs of cards and how likely they are.
     pub fn new(shape: Shape, pay: Payoff, hands: [Vec<([Card; 2], f32)>; 2]) -> Self {
@@ -684,7 +687,9 @@ impl RealEndgame {
             *met *= worth(pair.map(|c| t.deck[c as usize]));
         }
         let range = t.reach[against].clone();
-        self.gate = Some((against, Gate::new(range.as_flattened(), old.into_flattened()), range));
+        let dealt = range.as_flattened().iter().map(|&r| (r > 0.0) as u8 as f32);
+        self.gate =
+            Some((against, Gate::new(STAY, range.as_flattened(), dealt, old.into_flattened()), range));
     }
 
     /// `(value for L, average gain of a perfect opponent)`, per hand that gets here.

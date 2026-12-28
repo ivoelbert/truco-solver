@@ -93,13 +93,16 @@ fn solve<'a>(
     let t = Instant::now();
     let close = score.contains(&29);
     let settings = Settings { threads: o.threads, ..Settings::default() };
+    // Without a neighbour to start from, there is much more to learn.
+    let warm = last.is_some();
     let mut s = match last {
         Some(old) => Solver::after(old, equity.clone(), score, settings, 60, 0.3),
         None => Solver::new(shared, equity.clone(), score, settings, Memory::default()),
     };
     // Early in the match there are more ways to bet, so it takes longer.
     let early = score.iter().filter(|&&s| s <= 20).count();
-    let budget = o.seconds * if close { 1.0 } else { [1.35, 1.35, 1.5][early] };
+    let budget =
+        o.seconds * if close { 1.0 } else { [1.35, 1.35, 1.5][early] } * if warm { 1.0 } else { 3.0 };
     while s.iterations < 2000 && t.elapsed().as_secs_f64() < budget {
         s.run(10);
     }
