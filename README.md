@@ -46,7 +46,7 @@ cards, `envido`, `real`, `falta`, `truco` (also for retruco and vale cuatro), `q
 `27/buenas` or `27/30`.
 
 Solving takes up to 7 GB of memory. The published solution took about 5 to 8 minutes for each
-of the 900 scores on two cores, and twice that for the weakest ones. Several machines can
+of the 900 scores on two cores, and up to 45 minutes for the weakest ones. Several machines can
 share the work with `sweep --only`.
 
 The page needs the `wasm32-unknown-unknown` target (`rustup target add`) and any static
@@ -104,7 +104,7 @@ strategy fixed and known. At a true equilibrium that is zero.
 | | Points per hand |
 |---|---|
 | Until the envido is settled, typical score | 0.005 |
-| Until the envido is settled, worst score | 0.033 |
+| Until the envido is settled, worst score | 0.020 |
 | Tricks two and three on the real deck | 0.004 to 0.005 |
 | Whole hand | 0.004 to 0.012 |
 
