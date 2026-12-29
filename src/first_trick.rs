@@ -1827,11 +1827,33 @@ impl<'a> Solver<'a> {
     }
 }
 
+/// How many numbers to write at a time.
+const SPILL_PART: usize = 8 << 20;
+
+/// Writes a file out and drops it from memory. Otherwise what is meant to save memory fills
+/// it with a copy of the file, just when it is needed most.
+fn forget_cached(file: &std::fs::File) -> std::io::Result<()> {
+    file.sync_data()?;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        extern "C" {
+            fn posix_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> i32;
+        }
+        const DONTNEED: i32 = 4;
+        // SAFETY: the file is open, and this only gives a hint about it.
+        unsafe { posix_fadvise(file.as_raw_fd(), 0, 0, DONTNEED) };
+    }
+    Ok(())
+}
+
 /// Large arrays set aside on disk while two solvers would otherwise share memory.
 struct Spill {
     file: std::fs::File,
     starts: [u64; 3],
     buffer: Vec<u8>,
+    /// Bytes read since the last time the file was dropped from memory.
+    cached: usize,
 }
 
 impl Spill {
@@ -1842,16 +1864,18 @@ impl Spill {
         let file = std::fs::File::options().read(true).write(true).create_new(true).open(&path)?;
         // Gone as soon as it is closed.
         std::fs::remove_file(path)?;
-        let mut out = std::io::BufWriter::with_capacity(1 << 20, file);
-        let (mut starts, mut at) = ([0; 3], 0);
+        let (mut starts, mut at, mut bytes) = ([0; 3], 0, vec![]);
         for (start, a) in starts.iter_mut().zip(arrays) {
             *start = at;
-            at += 4 * a.len() as u64;
-            for x in a {
-                out.write_all(&x.to_le_bytes())?;
+            for part in a.chunks(SPILL_PART) {
+                bytes.clear();
+                bytes.extend(part.iter().flat_map(|x| x.to_le_bytes()));
+                (&file).write_all(&bytes)?;
+                at += bytes.len() as u64;
+                forget_cached(&file)?;
             }
         }
-        Ok(Spill { file: out.into_inner()?, starts, buffer: vec![] })
+        Ok(Spill { file, starts, buffer: vec![], cached: 0 })
     }
 
     fn read(&mut self, array: usize, offset: usize, to: &mut [f32]) {
@@ -1860,6 +1884,11 @@ impl Spill {
         self.file.seek(SeekFrom::Start(at)).and_then(|_| self.file.read_exact(&mut self.buffer)).unwrap();
         for (x, b) in to.iter_mut().zip(self.buffer.chunks_exact(4)) {
             *x = f32::from_le_bytes(b.try_into().unwrap());
+        }
+        self.cached += self.buffer.len();
+        if self.cached > 4 * SPILL_PART {
+            self.cached = 0;
+            forget_cached(&self.file).unwrap();
         }
     }
 }
