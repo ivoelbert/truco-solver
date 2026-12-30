@@ -277,22 +277,13 @@ function archive(match) {
 
 // ---- Drawing
 
-/** Points as matchsticks: a crossed square for every five. */
-function matches(n) {
-  const sticks = ['M3 3v18', 'M3 3h18', 'M21 3v18', 'M3 21h18', 'M3 21L21 3'];
-  return `<span class="sticks" aria-hidden="true">${[0, 1, 2, 3, 4, 5].map(i => {
-    const d = sticks.slice(0, Math.max(0, n - 5 * i)).join('');
-    return `<svg viewBox="0 0 24 24"><path d="${d || 'M0 0'}"/></svg>`;
-  }).join('')}</span>`;
-}
-
 function draw() {
   const { hands, said, over, seat } = game;
   const focused = $('#game').contains(document.activeElement);
   const score = view.score;
-  $('#score').innerHTML = ['You', 'Solver'].map((name, i) => `<div>
-    <span class="name">${name}${(i === 0) === (seat === 0) ? ' <small>mano</small>' : ''}</span>
-    <b>${score[i]}</b>${matches(score[i])}</div>`).join('');
+  $('#score').innerHTML = `<span class="side">You</span><b>${score[0]}</b><i>–</i><b>${score[1]}</b><span class="side">Solver</span>
+    <p>Hand ${game.number}, first to 30</p>`;
+  const name = player => `<div class="who">${player ? 'Solver' : 'You'}${(player === 0) === (seat === 0) ? '<small>mano</small>' : ''}</div>`;
 
   const played = [0, 1].map(player => said.filter(s => s.player === player && s.card).map(s => s.card));
   const bubble = player => {
@@ -303,8 +294,8 @@ function draw() {
   const tricks = [0, 1, 2].map(i => `<div class="trick">${[1, 0].map(player => {
     const c = played[player][i];
     const won = view.tricks[i] === (player === 0 ? 1 : 0);
-    return c ? cardPicture(c, `${won ? 'won' : ''} ${c === latest ? 'new' : ''}`) : '<span class="card empty"></span>';
-  }).join('')}</div>`).join('');
+    return c ? cardPicture(c, `${player ? '' : 'mine'} ${won ? 'won' : ''} ${c === latest ? 'new' : ''}`) : '';
+  }).join('')}<span class="result">${{ 1: 'You win', 0: 'Solver wins', tie: 'Parda' }[view.tricks[i]] ?? ''}</span></div>`).join('');
   const theirs = hands[1].map((c, i) => over
     ? cardPicture(c, played[1].includes(c) ? 'gone' : '')
     : `<span class="card back ${i < 3 - played[1].length ? '' : 'away'}"></span>`).join('');
@@ -312,10 +303,10 @@ function draw() {
   const mine = hands[0].map(c => cardButton(c, !canPlay || played[0].includes(c), played[0].includes(c) ? 'away' : '')).join('');
 
   $('#game').innerHTML = `
-    <div class="seat"><div class="row small">${theirs}</div>${bubble(1)}</div>
+    <div class="seat">${name(1)}<div class="row small">${theirs}</div>${bubble(1)}</div>
     <div class="tricks">${tricks}</div>
     <p class="stake">${view.stake > 1 ? `${RAISES[view.stake - 1]}: ${view.stake} points` : ''}</p>
-    <div class="seat"><div class="row">${mine}</div>${bubble(0)}</div>
+    <div class="seat">${name(0)}<div class="row">${mine}</div>${bubble(0)}</div>
     <p id="status" role="status">${status()}</p>
     <div class="calls">${view.mine && !over ? view.calls.map(c =>
     `<button type="button" data-call="${c}" ${c === 'quiero' ? 'class="main"' : ''}>${callName(c, view)}</button>`).join('') : ''}
@@ -333,7 +324,7 @@ function draw() {
 }
 
 function status() {
-  const { over } = game;
+  const { over, said } = game;
   if (over) {
     const [me, them] = [0, 1].map(i => over.score[i] - over.before[i]);
     const gained = [me && `you get ${me}`, them && `the solver gets ${them}`].filter(Boolean).join(', ');
@@ -342,7 +333,7 @@ function status() {
   }
   if (view.declare) return 'Envido!';
   if (!view.mine) return 'The solver is thinking…';
-  if (!view.answering) return 'Your turn.';
+  if (!view.answering) return said.length ? 'Your turn.' : 'You are mano, so you start. Play a card or make a call.';
   return `The solver says <strong>${game.said.filter(s => s.player === 1 && s.text).at(-1).text.toLowerCase()}</strong>. Your answer?`;
 }
 
@@ -366,7 +357,7 @@ const solution = (c, all = true) => `<div class="moves">${c.moves.filter(m => al
 function drawCoach() {
   const list = game.choices.filter(c => c.hand === game.number);
   const ready = eachMove || game.over;
-  $('#coach').innerHTML = `<h2>Your choices</h2>
+  $('#coach').innerHTML = `<h2>Review of your moves</h2>
     <fieldset aria-label="When to show the review">${[[true, 'After each move'], [false, 'After each hand']].map(([v, text]) =>
     `<label><input type="radio" name="when" ${v === eachMove ? 'checked' : ''}><span>${text}</span></label>`).join('')}</fieldset>
     ${!list.length ? '<p class="note">After you move, this shows how often the solver would make each move, and what yours cost.</p>'
