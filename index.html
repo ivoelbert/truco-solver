@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Truco solver</title>
+<meta name="description" content="Game-theory optimal play for 1v1 Argentine truco, to 30, without flor.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='6' y='2' width='20' height='28' rx='3' fill='%23fffdf6' stroke='%23264a3b' stroke-width='2'/><circle cx='16' cy='16' r='6' fill='%23d99a1c'/></svg>">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Truco solver</h1>
+    <p>Optimal play for 1v1 Argentine truco: to 30, no flor.</p>
+    <div class="tabs"><a href="./" aria-current="page">Ask the solver</a><a href="play.html">Play against it</a></div>
+  </header>
+  <section class="setup" aria-label="Match">
+    <label>Your score <input id="mine" type="number" min="0" max="29" inputmode="numeric" value="0"></label>
+    <label>Opponent’s score <input id="theirs" type="number" min="0" max="29" inputmode="numeric" value="0"></label>
+    <fieldset>
+      <legend>You are</legend>
+      <label><input type="radio" name="seat" value="0" checked><span>Mano</span></label>
+      <label><input type="radio" name="seat" value="1"><span>Pie</span></label>
+    </fieldset>
+  </section>
+  <section id="table" aria-label="Table"></section>
+  <section id="panel" aria-live="polite"></section>
+  <nav>
+    <button id="undo" type="button">Undo</button>
+    <button id="fresh" type="button">New hand</button>
+  </nav>
+  <details class="help">
+    <summary>How to read this</summary>
+    <p>The percentages say how often to make each move. When a move shows 70%, play it 7 times out of 10, at random; if you always did the same, a sharp opponent could take advantage.</p>
+    <p>“Costs” is the chance of winning the match that a move gives up against the best one. Differences under 0.3% are too small for the solver to tell apart, so they are left out or marked “about equal”.</p>
+    <p>The advice assumes that your opponent also plays well. It is the play that cannot be exploited, not the one that punishes a particular mistake.</p>
+    <p>Pie deals and mano plays first. Enter what happens in order, and you get advice each time it is your turn.</p>
+  </details>
+  <footer><a href="https://github.com/ivoelbert/truco-solver">Source and method</a></footer>
+</main>
+</body>
+</html>
