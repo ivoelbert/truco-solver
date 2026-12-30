@@ -184,10 +184,10 @@ async function pointAt(question) {
   return ((1 - mano(p, m + 1)) - (1 - mano(p + 1, m))) / 2;
 }
 
-const GRADES = [[0.1, 'good', 'Good'], [0.3, 'slip', 'Small mistake'], [0.8, 'mistake', 'Mistake'], [Infinity, 'blunder', 'Big mistake']];
+/** Points. Smaller differences are within the solver's error. */
+const SMALL = 0.1;
 /** Moves the solver makes less often than this show as 0% or less than 1%. */
 const NEVER = 0.005;
-const gradeOf = loss => GRADES.find(([below]) => loss < below);
 
 async function judge(match, choice) {
   const [answer, point] = await Promise.all([review(choice.question), pointAt(choice.question)]);
@@ -199,7 +199,7 @@ async function judge(match, choice) {
     choice.moves = answer.moves.map(({ move, cards, p, cost }) => ({ move, cards, p, loss: cost / scale }));
     const mine = choice.moves.find(m => fits(m, choice.move));
     // What the solver does itself is no mistake; what is left there is its own error.
-    choice.loss = !mine || mine.p >= 0.1 || mine.loss < GRADES[0][0] ? 0 : mine.loss;
+    choice.loss = !mine || mine.p >= 0.1 || mine.loss < SMALL ? 0 : mine.loss;
   }
   save();
   if (match === game) drawCoach();
@@ -348,17 +348,13 @@ function verdict(c) {
   if (c.failed) return '<span class="grade">Not checked</span>';
   if (!c.moves) return `<span class="grade" data-progress="${c.question}">Checking…</span>`;
   if (!c.moves.some(m => fits(m, c.move))) return '<span class="grade">Not in the solution</span>';
-  if (!c.loss && c.moves.find(m => fits(m, c.move)).p < NEVER) {
-    return '<span class="grade">Almost as good</span>';
-  }
-  const [, kind, text] = gradeOf(c.loss);
-  return `<span class="grade ${kind}">${text}${c.loss ? `: −${points(c.loss)}` : ''}</span>`;
+  return c.loss ? `<span class="grade lost">−${points(c.loss)}</span>` : '';
 }
 const solution = (c, all = true) => `<div class="moves">
   <div class="move heads"><span>Move</span><span>Solver plays it</span><span class="cost">Points lost</span></div>${c.moves.filter(m => all || m.p >= NEVER || fits(m, c.move)).sort((a, b) => b.p - a.p || a.loss - b.loss).map(m => `
   <div class="move ${m.p < NEVER ? 'never' : ''} ${fits(m, c.move) ? 'yours' : ''}">
     <span class="name">${moveName(m, c)}</span><span class="bar"><i style="width:${m.p * 100}%"></i></span>
-    <span class="pct">${percent(m.p)}</span><span class="cost">${m.p >= 0.1 ? '' : m.loss >= 0.1 ? `−${m.loss.toFixed(1)}` : m.p < NEVER ? '&lt;0.1' : ''}</span></div>`).join('')}</div>`;
+    <span class="pct">${percent(m.p)}</span><span class="cost">${m.p >= 0.1 ? '' : m.loss >= SMALL ? `−${m.loss.toFixed(1)}` : m.p < NEVER ? '&lt;0.1' : ''}</span></div>`).join('')}</div>`;
 
 function drawCoach() {
   const list = game.choices.filter(c => c.hand === game.number);

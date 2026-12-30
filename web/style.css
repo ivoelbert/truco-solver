@@ -145,7 +145,7 @@ a { color: var(--soft); }
 .choice { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--text); }
 .choice summary { font-weight: 600; }
 .grade { font-weight: 600; font-size: .88rem; color: var(--soft); margin-left: 6px; }
-.grade.good { color: #9fdc9a; } .grade.slip { color: #f6d98a; } .grade.mistake { color: #ffb37a; } .grade.blunder { color: #ff9d8f; }
+.grade.lost { color: #ffb37a; }
 .play .moves { margin-top: 6px; }
 .play .move { grid-template-columns: 8.6rem 1fr 3rem 2.4rem; padding: 4px 8px; }
 .play div.move:hover { background: none; }
