@@ -185,6 +185,8 @@ async function pointAt(question) {
 }
 
 const GRADES = [[0.1, 'good', 'Good'], [0.3, 'slip', 'Small mistake'], [0.8, 'mistake', 'Mistake'], [Infinity, 'blunder', 'Big mistake']];
+/** Moves the solver makes less often than this show as 0% or less than 1%. */
+const NEVER = 0.005;
 const gradeOf = loss => GRADES.find(([below]) => loss < below);
 
 async function judge(match, choice) {
@@ -346,13 +348,17 @@ function verdict(c) {
   if (c.failed) return '<span class="grade">Not checked</span>';
   if (!c.moves) return `<span class="grade" data-progress="${c.question}">Checking…</span>`;
   if (!c.moves.some(m => fits(m, c.move))) return '<span class="grade">Not in the solution</span>';
+  if (!c.loss && c.moves.find(m => fits(m, c.move)).p < NEVER) {
+    return '<span class="grade">Almost as good</span>';
+  }
   const [, kind, text] = gradeOf(c.loss);
   return `<span class="grade ${kind}">${text}${c.loss ? `: −${points(c.loss)}` : ''}</span>`;
 }
-const solution = (c, all = true) => `<div class="moves">${c.moves.filter(m => all || m.p >= 0.005 || fits(m, c.move)).sort((a, b) => b.p - a.p || a.loss - b.loss).map(m => `
-  <div class="move ${m.p < 0.005 ? 'never' : ''} ${fits(m, c.move) ? 'yours' : ''}">
+const solution = (c, all = true) => `<div class="moves">
+  <div class="move heads"><span>Move</span><span>Solver plays it</span><span class="cost">Points lost</span></div>${c.moves.filter(m => all || m.p >= NEVER || fits(m, c.move)).sort((a, b) => b.p - a.p || a.loss - b.loss).map(m => `
+  <div class="move ${m.p < NEVER ? 'never' : ''} ${fits(m, c.move) ? 'yours' : ''}">
     <span class="name">${moveName(m, c)}</span><span class="bar"><i style="width:${m.p * 100}%"></i></span>
-    <span class="pct">${percent(m.p)}</span><span class="cost">${m.loss >= 0.1 && m.p < 0.1 ? `−${m.loss.toFixed(1)}` : ''}</span></div>`).join('')}</div>`;
+    <span class="pct">${percent(m.p)}</span><span class="cost">${m.p >= 0.1 ? '' : m.loss >= 0.1 ? `−${m.loss.toFixed(1)}` : m.p < NEVER ? '&lt;0.1' : ''}</span></div>`).join('')}</div>`;
 
 function drawCoach() {
   const list = game.choices.filter(c => c.hand === game.number);

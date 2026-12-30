@@ -28,7 +28,7 @@
     <summary>How this works</summary>
     <p>Your opponent plays the solver’s strategy. It only knows what a player across the table would: its own cards and what has been said and played.</p>
     <p>A second solver reviews your choices, also without knowing the opponent’s cards. So a choice is judged by what you could know, not by how the hand turned out.</p>
-    <p>Costs are in points: giving up 0.5 points means that you would lose half a point on average. They come from your chance of winning the match, so when it is almost decided, nothing costs much. Below 0.1 the solver cannot tell moves apart well, so those count as good.</p>
+    <p>Costs are in points: giving up 0.5 points means that you would lose half a point on average. They come from your chance of winning the match, so when it is almost decided, nothing costs much. Below 0.1 the solver cannot tell moves apart well, so those do not count as mistakes, even if the solver would never make them.</p>
     <p>Cards are dealt at random in your browser, and your match is kept there. Flor and going al mazo are left out: say “no quiero” to the next call instead.</p>
   </details>
   <footer><a href="https://github.com/ivoelbert/truco-solver">Source and method</a></footer>
