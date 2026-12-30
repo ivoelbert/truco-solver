@@ -309,7 +309,7 @@ function draw() {
     <div class="seat">${name(0)}<div class="row">${mine}</div>${bubble(0)}</div>
     <p id="status" role="status">${status()}</p>
     <div class="calls">${view.mine && !over ? view.calls.map(c =>
-    `<button type="button" data-call="${c}" ${c === 'quiero' ? 'class="main"' : ''}>${callName(c, view)}</button>`).join('') : ''}
+    `<button type="button" data-call="${c}">${callName(c, view)}</button>`).join('') : ''}
     ${over ? `<button type="button" class="main" id="next">${over.match ? 'New match' : 'Next hand'}</button>` : ''}</div>`;
   $('#game').querySelectorAll('[data-card], [data-call]').forEach(b => {
     b.onclick = () => {
