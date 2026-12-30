@@ -118,6 +118,9 @@ a { color: var(--soft); }
 #score b { font-size: 2.2rem; line-height: 1; }
 #score i { font-style: normal; color: var(--soft); }
 #score p { grid-column: 1 / -1; margin: 6px 0 0; text-align: center; color: var(--soft); font-size: .88rem; }
+#score p + p { margin-top: 0; }
+#score strong { color: var(--text); }
+#score .lost { color: #ffb37a; }
 .who small { display: table; font-size: .8rem; font-weight: 600; color: var(--ink); background: var(--gold); border-radius: 4px; padding: 1px 6px; margin-top: 2px; }
 #game { background: var(--felt-2); border-radius: 0 0 12px 12px; padding: 16px; margin-top: 0; }
 .seat { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 16px; }
