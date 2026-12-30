@@ -7,7 +7,8 @@ use crate::public::{Equity, Public};
 use std::sync::Arc;
 
 struct App {
-    shared: &'static Shared,
+    /// Made for the first question, since looking at the table does without.
+    shared: Option<&'static Shared>,
     equity: Arc<Equity>,
     book: Option<&'static Book>,
     session: Option<Session<'static>>,
@@ -20,7 +21,7 @@ static mut APP: Option<App> = None;
 fn app() -> &'static mut App {
     unsafe {
         APP.get_or_insert_with(|| App {
-            shared: Box::leak(Box::new(Shared::new())),
+            shared: None,
             equity: Arc::new(Equity::default()),
             book: None,
             session: None,
@@ -124,8 +125,10 @@ pub extern "C" fn look(at: *mut u8, len: usize) {
 }
 
 /// Starts working on a question. Returns 1 if it makes sense; otherwise see `result`.
+/// With `judge`, solves for a fair comparison of the moves instead of for safe play; one
+/// page should not mix the two.
 #[no_mangle]
-pub extern "C" fn ask(at: *mut u8, len: usize, effort: f32) -> u32 {
+pub extern "C" fn ask(at: *mut u8, len: usize, effort: f32, judge: u32) -> u32 {
     let text = String::from_utf8(claim(at, len)).unwrap_or_default();
     let a = app();
     let question = parse(&text);
@@ -139,9 +142,13 @@ pub extern "C" fn ask(at: *mut u8, len: usize, effort: f32) -> u32 {
         a.out = error("The strategy for this score has not loaded.".into());
         return 0;
     };
-    match question.and_then(|q| Session::new(a.shared, a.equity.clone(), book, q, effort)) {
+    let shared = *a.shared.get_or_insert_with(|| Box::leak(Box::new(Shared::new())));
+    match question.and_then(|q| Session::new(shared, a.equity.clone(), book, q, effort)) {
         Ok(mut s) => {
             s.think_ahead();
+            if judge == 1 {
+                s.trust();
+            }
             a.session = Some(s);
             1
         }

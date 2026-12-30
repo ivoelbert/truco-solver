@@ -1,61 +1,23 @@
-const $ = s => document.querySelector(s);
-const SUITS = ['e', 'b', 'o', 'c'];
-const SUIT = { e: 'de espada', b: 'de basto', o: 'de oro', c: 'de copa' };
-const NUMBERS = [1, 2, 3, 4, 5, 6, 7, 10, 11, 12];
+import { $, SUITS, NUMBERS, numberOf, say, cardButton, cardPicture, isCard, envido, callName, percent, hash, solver } from './common.js';
+
 const STRENGTHS = ['4', '5', '6', '7 copa/basto', '10', '11', '12', '1 copa/oro', '2', '3', '7 de oro', '7 de espada', '1 de basto', '1 de espada'];
-const RAISES = ['', 'Truco', 'Retruco', 'Vale cuatro'];
 
 const state = { score: [0, 0], seat: 0, hand: [], events: [] };
 let view = null, turn = 0;
+/** Judge moves as the review of a match does; its links ask for that. */
+let judge = false;
 
 // ---- Talking to the solver
 
-const worker = new Worker('worker.js');
-const waiting = new Map();
-let last = 0;
-worker.onmessage = ({ data: { id, type, value } }) => {
-  const w = waiting.get(id);
-  if (type === 'progress') return w?.progress?.(value);
-  if (type === 'early') return w?.early?.(value);
-  waiting.delete(id);
-  w?.done(value);
-};
-worker.onerror = () => { $('#panel').innerHTML = '<p class="error">The solver could not start in this browser.</p>'; };
-const send = (kind, extra, progress, early) => new Promise(done => {
-  const id = ++last;
-  waiting.set(id, { done, progress, early });
-  worker.postMessage({ id, kind, ...extra });
-});
+const { send } = solver(() => { $('#panel').innerHTML = '<p class="error">The solver could not start in this browser.</p>'; });
 
 const seats = () => (state.seat === 0 ? state.score : [state.score[1], state.score[0]]);
 const question = () => [...seats(), state.seat, state.hand.join(' '), state.events.join(' ')].join('|');
-// ---- Cards
-
-const numberOf = c => +c.slice(0, -1);
-const suitOf = c => c.slice(-1);
-const say = c => `${numberOf(c)} ${SUIT[suitOf(c)]}`;
-const face = c => `<b>${numberOf(c)}</b><svg aria-hidden="true"><use href="#suit-${suitOf(c)}"/></svg>`;
-const cardButton = (c, off, extra = '') =>
-  `<button type="button" class="card ${suitOf(c)} ${extra}" data-card="${c}" aria-label="${say(c)}" ${off ? 'disabled' : ''}>${face(c)}</button>`;
-const cardPicture = (c, extra = '') => `<span class="card ${suitOf(c)} ${extra}" role="img" aria-label="${say(c)}">${face(c)}</span>`;
-const deck = gone => `<div class="deck">${SUITS.flatMap(s => NUMBERS.map(n => `${n}${s}`))
-  .map(c => cardButton(c, gone.includes(c), gone.includes(c) ? 'gone' : '')).join('')}</div>`;
-const isCard = e => /^\d+[eboc]$/.test(e);
-function envido(cards) {
-  const worth = c => (numberOf(c) >= 10 ? 0 : numberOf(c));
-  let best = Math.max(...cards.map(worth));
-  cards.forEach((a, i) => cards.slice(i + 1).forEach(b => {
-    if (suitOf(a) === suitOf(b)) best = Math.max(best, 20 + worth(a) + worth(b));
-  }));
-  return best;
-}
 
 // ---- Drawing
 
-const callName = c => ({
-  envido: 'Envido', real: 'Real envido', falta: 'Falta envido', quiero: 'Quiero', no: 'No quiero',
-  truco: RAISES[view.stake + (view.raised ? 1 : 0)],
-})[c];
+const deck = gone => `<div class="deck">${SUITS.flatMap(s => NUMBERS.map(n => `${n}${s}`))
+  .map(c => cardButton(c, gone.includes(c), gone.includes(c) ? 'gone' : '')).join('')}</div>`;
 const table = () => state.hand.length < 3 ? '' : `
   <div class="table">
     <span class="who">Opponent</span><div class="row">${row(1)}</div>
@@ -120,7 +82,7 @@ async function draw() {
       const mano = state.seat === 0;
       all.push({ mine: mano, text: `${m}` }, { mine: !mano, text: p === 'buenas' ? 'Son buenas' : `${p} son mejores` });
     } else if (isCard(e)) all.push({ mine: v.mine, card: e, text: say(e) });
-    else all.push({ mine: v.mine, text: callName(e) });
+    else all.push({ mine: v.mine, text: callName(e, v) });
   }
   history = all;
   $('#table').innerHTML = table();
@@ -130,7 +92,7 @@ async function draw() {
   if (!seen.mine) {
     drawTheirs(panel);
     // Think ahead in the meantime.
-    return void send('ask', { question: question(), name: seats().join('-') });
+    return void send('ask', { question: question(), name: seats().join('-'), judge });
   }
   await drawAdvice(panel, now);
 }
@@ -141,7 +103,7 @@ function drawTheirs(panel) {
   const answer = view.answering;
   const gone = [...state.hand, ...state.events.filter(isCard)];
   panel.innerHTML = `<h2>What does your opponent do?</h2>
-    <div class="calls">${view.calls.map(c => `<button type="button" data-call="${c}">${callName(c)}</button>`).join('')}</div>
+    <div class="calls">${view.calls.map(c => `<button type="button" data-call="${c}">${callName(c, view)}</button>`).join('')}</div>
     ${answer ? '' : `<p class="note">Or pick the card they play:</p>${deck(gone)}`}`;
   wire(panel);
 }
@@ -183,16 +145,15 @@ function drawOver(panel) {
     <div class="calls"><button type="button" class="main" id="next">${match ? 'New match' : 'Next hand'}</button></div>`;
   $('#next').onclick = () => {
     state.score = match ? [0, 0] : view.score;
+    judge = false;
     Object.assign(state, { seat: 1 - state.seat, hand: [], events: [] });
     draw();
   };
 }
 
-const percent = p => (p <= 0 ? '0%' : p < 0.005 ? '<1%' : p > 0.995 && p < 1 ? '>99%' : `${Math.round(p * 100)}%`);
-
 async function drawAdvice(panel, now) {
   panel.innerHTML = '<h2>Your move</h2><progress max="1" value="0" aria-label="Solving"></progress>';
-  const r = await send('ask', { question: question(), name: seats().join('-') }, p => {
+  const r = await send('ask', { question: question(), name: seats().join('-'), judge }, p => {
     if (now === turn) panel.querySelector('progress').value = p;
   }, r => {
     if (now === turn) showMoves(panel, r, panel.querySelector('progress').value);
@@ -207,7 +168,7 @@ function showMoves(panel, r, progress) {
   const known = r.moves.map(m => m.move);
   const other = view.calls.filter(c => !known.includes(c));
   const rows = r.moves.slice().sort((a, b) => b.p - a.p || a.cost - b.cost).map(m => {
-    const name = m.move === 'card' ? `${cardPicture(m.cards[0])} ${m.cards.length > 1 ? `${numberOf(m.cards[0])} (any)` : say(m.cards[0]).replace('de ', '')}` : callName(m.move);
+    const name = m.move === 'card' ? `${cardPicture(m.cards[0])} ${m.cards.length > 1 ? `${numberOf(m.cards[0])} (any)` : say(m.cards[0]).replace('de ', '')}` : callName(m.move, view);
     // Below this, differences are within the solver's error.
     const cost = m.cost >= 0.003 ? `costs ${(m.cost * 100).toFixed(1)}%` : m.p < 0.005 ? 'about equal' : '';
     return `<button type="button" class="move ${m.p < 0.005 ? 'never' : ''}" ${m.move === 'card' ? `data-card="${m.cards[0]}"` : `data-call="${m.move}"`}>
@@ -217,7 +178,7 @@ function showMoves(panel, r, progress) {
   panel.innerHTML = `<h2>Your move</h2><p class="hint">${r.kind === 'unknown' ? 'The solution does not cover this unusual situation.' : 'Pick what you did to continue.'}</p>
     ${progress === undefined ? '' : `<progress max="1" value="${progress}" aria-label="Solving"></progress><p class="hint">First estimate, getting more precise…</p>`}
     <div class="moves">${rows}</div>
-    ${other.length ? `<div class="calls">${other.map(c => `<button type="button" data-call="${c}">${callName(c)}</button>`).join('')}</div><p class="note">Allowed, but never better than the moves above.</p>` : ''}
+    ${other.length ? `<div class="calls">${other.map(c => `<button type="button" data-call="${c}">${callName(c, view)}</button>`).join('')}</div><p class="note">Allowed, but never better than the moves above.</p>` : ''}
     <details ${open ? 'open' : ''}><summary>What your opponent may have</summary>
       <p>Average envido ${r.envido.toFixed(0)}. Chance of still holding each card:</p>
       <div class="holds">${r.holds.map((h, i) => `<div><span>${STRENGTHS[i]}</span><span>${percent(h)}</span></div>`).reverse().join('')}</div>
@@ -229,12 +190,13 @@ function showMoves(panel, r, progress) {
 
 function save() {
   const q = question();
-  window.history.replaceState(null, '', state.hand.length ? `#${encodeURIComponent(q).replaceAll('%20', '+').replaceAll('%7C', '.')}` : location.pathname);
+  window.history.replaceState(null, '', state.hand.length ? hash(q) + (judge ? '.review' : '') : location.pathname);
 }
 function restore() {
   const parts = decodeURIComponent(location.hash.slice(1).replaceAll('.', '|').replaceAll('+', ' ')).split('|');
-  if (parts.length !== 5) return;
+  if (parts.length < 5) return;
   const [m, p, seat, hand, events] = parts;
+  judge = parts[5] === 'review';
   state.seat = seat === '1' ? 1 : 0;
   state.score = state.seat === 0 ? [+m, +p] : [+p, +m];
   state.hand = hand.split(' ').filter(isCard).slice(0, 3);
@@ -257,7 +219,7 @@ $('#undo').onclick = () => {
   else state.events.pop();
   draw();
 };
-$('#fresh').onclick = () => { state.hand = []; state.events = []; draw(); };
+$('#fresh').onclick = () => { judge = false; state.hand = []; state.events = []; draw(); };
 window.onhashchange = () => { restore(); draw(); };
 restore();
 draw();

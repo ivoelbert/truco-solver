@@ -6,6 +6,10 @@ A game-theory optimal (GTO) solver for 1v1 Argentine truco: to 30 points, no flo
 Give it the match score, your cards and what has happened, and it says how often to make
 each move and what the other moves would cost you.
 
+You can also **[play a match against it](https://ivoelbert.github.io/truco-solver/play.html)**.
+It reviews each of your choices, and after the match it shows your biggest mistakes and habits
+such as folding to truco too often.
+
 The exact rules, including two that vary between tables, are in
 [docs/RULES.md](docs/RULES.md).
 
@@ -70,6 +74,11 @@ Solving on the spot has a catch: the opponent may have played in an odd way to g
 with hands that nobody expects. So the stored solution also notes what every hand was worth
 when the envido was settled, and the solver looks for a strategy that gives none of them
 more than that ("safe" solving).
+
+The review of a match does without that. Safe solving gives a sound strategy, but for a hand
+that a perfect player would not have at that point, such as an envido called with 5, it can
+advise one move and report another as better. So your opponent plays the safe strategy, while
+your choices are judged by a solution for the hands that both players are likely to have.
 
 Tricks two and three have hundreds of thousands of public situations at each score. All of
 them take part, but there is only memory for the likeliest few thousand to learn on their

@@ -154,3 +154,24 @@ fn answers_any_line_of_play() {
     }
     assert!(asked > 60);
 }
+
+/// Safe solving may advise a move that it says is costly, for hands nobody expects.
+#[test]
+fn judges_moves_by_its_own_advice() {
+    let shared = Shared::new();
+    let book = Book::parse(book()).unwrap();
+    for (hand, events) in [
+        ("4e 5b 6c", "envido no"),
+        ("10e 11b 12b", "envido no"),
+        ("1e 1b 7e", "truco envido no quiero"),
+        ("4c 5c 6o", "truco quiero 6o 3c 10b"),
+    ] {
+        let q = question([28, 28], 0, hand, events);
+        let mut s = Session::new(&shared, Arc::new(Equity::default()), &book, q, 1.0).unwrap();
+        s.trust();
+        while s.work() < 1.0 {}
+        let Some(Answer::Moves(moves)) = s.answer() else { panic!("{events}") };
+        let given_up: f32 = moves.iter().map(|m| m.1 * m.2).sum();
+        assert!(given_up < 0.01, "{hand} {events}: {moves:?}");
+    }
+}

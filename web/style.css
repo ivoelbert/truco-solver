@@ -100,3 +100,80 @@ a { color: var(--soft); }
   .setup { gap: 12px; }
   .setup input[type=number] { width: 5.2rem; }
 }
+
+/* Both pages */
+.tabs { display: flex; gap: 20px; margin-top: 14px; border-bottom: 1px solid var(--line); }
+.tabs a { padding: 6px 0; text-decoration: none; margin-bottom: -1px; border-bottom: 3px solid transparent; }
+.tabs a[aria-current] { color: var(--text); font-weight: 600; border-color: var(--gold); }
+
+/* Playing a match */
+.play { max-width: 1040px; }
+.board { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 420px); gap: 24px; align-items: start; }
+#score { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+#score > div { display: grid; grid-template-columns: 1fr auto; align-items: baseline; }
+#score b { font-size: 1.6rem; line-height: 1; font-variant-numeric: tabular-nums; }
+#score small { color: var(--ink); background: var(--gold); border-radius: 4px; padding: 1px 6px; margin-left: 4px; }
+.sticks { grid-column: 1 / 3; display: flex; gap: 5px; margin-top: 6px; }
+.sticks svg { width: 20px; height: 20px; fill: none; stroke: var(--paper); stroke-width: 2.4; stroke-linecap: round; }
+.sticks svg:nth-child(3) { box-sizing: content-box; padding-right: 7px; border-right: 1px solid var(--soft); margin-right: 2px; }
+#game { background: var(--felt-2); border-radius: 12px; padding: 16px; }
+.seat { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 16px; }
+.seat .row { grid-column: 2; }
+.play button.card:disabled { opacity: 1; }
+.seat .row > * { width: 78px; }
+.seat .row.small > * { width: 48px; }
+.seat .row.small { font-size: .95rem; gap: 6px; }
+.card.back { background: repeating-linear-gradient(45deg, #8d3b32 0 5px, #a34a3f 5px 10px); border: 3px solid var(--paper); }
+.card.away { visibility: hidden; }
+.bubble { background: var(--paper); color: var(--ink); font-weight: 600; line-height: 1.2; border-radius: 12px; padding: 8px 14px; justify-self: start; animation: pop .18s ease-out; }
+.tricks { display: flex; gap: 18px; margin: 16px 0 0; justify-content: center; }
+.trick { position: relative; width: 78px; height: 134px; }
+.trick .card { position: absolute; width: 62px; font-size: 1.2rem; left: 0; top: 0; }
+.trick .card + .card { left: 16px; top: 46px; }
+.trick .empty { opacity: .55; }
+.trick .won { outline: 3px solid var(--gold); }
+.trick .new { animation: pop .18s ease-out; }
+@keyframes pop { from { transform: scale(.85); opacity: 0; } }
+.stake { margin: 6px 0; min-height: 1.5em; text-align: center; color: var(--gold); font-weight: 600; }
+#status { margin: 16px 0 0; min-height: 1.5em; text-align: center; }
+#game .calls { min-height: 42px; justify-content: center; }
+#coach fieldset { margin-top: 8px; }
+#coach fieldset span { padding: 5px 12px; font-size: .9rem; }
+.choice { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--text); }
+.choice summary { font-weight: 600; }
+.grade { font-weight: 600; font-size: .88rem; color: var(--soft); margin-left: 6px; }
+.grade.good { color: #9fdc9a; } .grade.slip { color: #f6d98a; } .grade.mistake { color: #ffb37a; } .grade.blunder { color: #ff9d8f; }
+.play .moves { margin-top: 6px; }
+.play .move { grid-template-columns: 8.6rem 1fr 3rem 2.4rem; padding: 4px 8px; }
+.play div.move:hover { background: none; }
+.play .move.yours, .play div.move.yours:hover { background: #ffffff17; }
+.play .move .bar { height: 10px; }
+#report:empty { display: none; }
+#report { max-width: 720px; margin-top: 32px; }
+#report h3 { margin: 24px 0 6px; font-size: 1.05rem; }
+#report ul, #report ol { padding-left: 1.3em; margin: 6px 0; }
+.worst li { margin-bottom: 22px; }
+.worst p, .worst .note { margin: 0 0 8px; }
+.worst a { display: inline-block; margin-top: 6px; }
+.worst .row > * { width: 44px; font-size: .95rem; }
+.wide { overflow-x: auto; }
+table { border-collapse: collapse; margin-top: 12px; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 6px 0 6px 20px; border-bottom: 1px solid var(--line); }
+td + td { white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; padding-left: 0; }
+th { color: var(--soft); font-weight: 400; font-size: .9rem; }
+@media (max-width: 860px) {
+  .board { grid-template-columns: minmax(0, 1fr); gap: 0; }
+}
+@media (max-width: 520px) {
+  .play .move { grid-template-columns: 7.3rem 1fr 3rem 2.2rem; }
+  .play .move .cost { grid-column: auto; margin: 0; }
+  .play .move .cost:empty { display: block; }
+  .tricks { gap: 10px; }
+  .seat { gap: 8px; }
+  .bubble { padding: 6px 8px; font-size: .88rem; }
+  .seat .row { gap: 8px; }
+  .seat .row > * { width: 64px; }
+  .sticks { gap: 3px; } .sticks svg { width: 17px; height: 17px; }
+}
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }

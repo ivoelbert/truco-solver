@@ -34,7 +34,7 @@ async function open(name) {
 
 const pause = () => new Promise(done => { const c = new MessageChannel(); c.port1.onmessage = done; c.port2.postMessage(0); });
 
-onmessage = async ({ data: { id, kind, question, name } }) => {
+onmessage = async ({ data: { id, kind, question, name, judge } }) => {
   if (kind === 'ask' || kind === 'stop') job = id;
   if (kind === 'stop') return;
   const reply = (type, value) => postMessage({ id, type, value });
@@ -48,7 +48,7 @@ onmessage = async ({ data: { id, kind, question, name } }) => {
     if (job !== id) return;
     // Loading another score in the meantime would have replaced this one.
     if (book !== name) await open(name);
-    if (!wasm.ask(...put(text.encode(question)), 1)) return reply('done', result());
+    if (!wasm.ask(...put(text.encode(question)), 1, judge ? 1 : 0)) return reply('done', result());
     let shown = 0, early = performance.now() + 700;
     for (;;) {
       const progress = wasm.work();

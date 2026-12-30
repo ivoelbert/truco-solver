@@ -243,6 +243,8 @@ pub struct Session<'a> {
     observing: Option<[Vec<f32>; 2]>,
     /// Solve what comes next even while the opponent is thinking.
     ahead: bool,
+    /// Expect the opponent's hands to be the likely ones, instead of being safe against any.
+    trusting: bool,
     answer: Option<Answer>,
 }
 
@@ -291,6 +293,7 @@ impl<'a> Session<'a> {
             effort,
             observing: None,
             ahead: false,
+            trusting: false,
             answer: None,
             question,
         };
@@ -474,6 +477,13 @@ impl<'a> Session<'a> {
     /// Solves what comes next even when it is the opponent's turn.
     pub fn think_ahead(&mut self) {
         self.ahead = true;
+    }
+
+    /// Solves for the hands that the opponent is likely to have, for judging moves. Safe
+    /// solving gives good strategies, but for a hand that a perfect player would not have
+    /// here, the strategy and the costs of the moves can disagree.
+    pub fn trust(&mut self) {
+        self.trusting = true;
     }
 
     /// Moves on to a question that continues this one, if it does.
@@ -719,7 +729,7 @@ impl<'a> Session<'a> {
     fn middle(&self) -> Solver<'a> {
         let c = &self.shared.classes;
         let opponent = 1 - self.question.me;
-        let door = self.book.door(c, &self.now, opponent);
+        let door = self.book.door(c, &self.now, opponent).filter(|_| !self.trusting);
         let weights = self.ranges(door.is_some());
         let by_class = [0, 1].map(|q| {
             let mut w = vec![0.0; c.len()];
@@ -749,6 +759,7 @@ impl<'a> Session<'a> {
             Stage::Middle(s, _) => s.endgame_worth(&self.now, opponent),
             _ => self.book.door(&self.shared.classes, &self.now, opponent).map(|(_, values)| values),
         };
+        let worth = worth.filter(|_| !self.trusting);
         let c = &self.shared.classes;
         let p = &self.now;
         let leader = p.leader as usize;
