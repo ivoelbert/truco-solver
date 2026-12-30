@@ -279,12 +279,21 @@ function archive(match) {
 
 // ---- Drawing
 
+const lostIn = choices => choices.reduce((sum, c) => sum + (c.loss ?? 0), 0);
+
+function drawScore() {
+  if (!view) return;
+  const { score } = view;
+  // Without a review after each move, the total must not give away how the hand is going.
+  const lost = lostIn(game.choices.filter(c => eachMove || game.over || c.hand !== game.number));
+  $('#score').innerHTML = `<span class="side">You</span><b>${score[0]}</b><i>–</i><b>${score[1]}</b><span class="side">Solver</span>
+    <p>Hand ${game.number}, first to 30</p>
+    <p>You gave up <strong class="${lost ? 'lost' : ''}">${points(lost)}</strong> so far</p>`;
+}
+
 function draw() {
   const { hands, said, over, seat } = game;
   const focused = $('#game').contains(document.activeElement);
-  const score = view.score;
-  $('#score').innerHTML = `<span class="side">You</span><b>${score[0]}</b><i>–</i><b>${score[1]}</b><span class="side">Solver</span>
-    <p>Hand ${game.number}, first to 30</p>`;
   const name = player => `<div class="who">${player ? 'Solver' : 'You'}${(player === 0) === (seat === 0) ? '<small>mano</small>' : ''}</div>`;
 
   const played = [0, 1].map(player => said.filter(s => s.player === player && s.card).map(s => s.card));
@@ -357,6 +366,7 @@ const solution = (c, all = true) => `<div class="moves">
     <span class="pct">${percent(m.p)}</span><span class="cost">${m.p >= 0.1 ? '' : m.loss >= SMALL ? `−${m.loss.toFixed(1)}` : m.p < NEVER ? '&lt;0.1' : ''}</span></div>`).join('')}</div>`;
 
 function drawCoach() {
+  drawScore();
   const list = game.choices.filter(c => c.hand === game.number);
   const ready = eachMove || game.over;
   $('#coach').innerHTML = `<h2>Review of your moves</h2>
@@ -382,7 +392,7 @@ function drawReport() {
   const { over, choices, number } = game;
   const waiting = choices.filter(c => !c.moves && !c.failed).length;
   const counts = count(choices);
-  const lost = choices.reduce((sum, c) => sum + (c.loss ?? 0), 0);
+  const lost = lostIn(choices);
   const worst = choices.filter(c => c.loss).sort((a, b) => b.loss - a.loss).slice(0, 5);
   const found = habits(counts);
   const all = sum(past.map(m => m.counts));
