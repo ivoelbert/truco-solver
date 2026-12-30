@@ -175,3 +175,33 @@ fn judges_moves_by_its_own_advice() {
         assert!(given_up < 0.01, "{hand} {events}: {moves:?}");
     }
 }
+
+/// Even when the hand is all but lost, there is no point in giving it up.
+#[test]
+fn stays_in_the_hand() {
+    let shared = Shared::new();
+    let book = Book::parse(book()).unwrap();
+    for (hand, events, stay) in [
+        // The first trick is lost, and only one card wins the second.
+        ("4o 5b 12b", "1c envido no 4o 11b", "12b"),
+        ("6o 1e 7c", "2c 6o 3c truco quiero", "1e"),
+        // After a tie, anything lower than the lead loses.
+        ("4o 5b 12b", "4c 4o 11b", "12b"),
+        ("4o 6b 11c", "4c 4o 11b", "11c"),
+    ] {
+        for judge in [false, true] {
+            let q = question([28, 28], 1, hand, events);
+            let mut s = Session::new(&shared, Arc::new(Equity::default()), &book, q, 1.0).unwrap();
+            if judge {
+                s.trust();
+            }
+            while s.work() < 1.0 {}
+            let Some(Answer::Moves(moves)) = s.answer() else { panic!("{events}") };
+            for (m, p, _) in moves {
+                if let Move::Card(c) = m {
+                    assert!(*p == 0.0 || c[0].to_string() == stay, "{hand} {events}: {moves:?}");
+                }
+            }
+        }
+    }
+}

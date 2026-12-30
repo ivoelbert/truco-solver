@@ -42,6 +42,9 @@ struct Table {
     /// `[card * W + other]` to the pair, or `NOWHERE`.
     pair_at: [Vec<u16>; 2],
     reach: [Vec<Row>; 2],
+    /// `[lead][row of pairs]`: 1 where the lower or the higher card of `F`'s pair loses the
+    /// hand at once and the other card does not.
+    concedes: Vec<Vec<[Row; 2]>>,
     /// Where a node's rows start within its block.
     offset: Vec<usize>,
     /// Second trick, one block per lead.
@@ -303,7 +306,20 @@ impl Table {
             return (m.close(L, at, k, &mine, &sigma, one), theirs);
         }
         let rows = two.len();
-        let sigma: Vec<_> = (0..rows).map(|r| m.open(at + 3 * r * k, k, self.slip)).collect();
+        let mut sigma: Vec<_> = (0..rows).map(|r| m.open(at + 3 * r * k, k, self.slip)).collect();
+        // Giving up the hand is never better than staying in it, since folding later costs
+        // the same. But when a hand is all but lost the two come out about equal, and a
+        // real opponent could still make a mistake. So play the other card instead.
+        let plays_cards = n.edges.iter().any(|e| matches!(e, Edge::Cards(_)));
+        if plays_cards {
+            for (s, concedes) in sigma.iter_mut().zip(&self.concedes[c]) {
+                let moved = [0, 1].map(|a| times(&s[a], &concedes[a]));
+                for a in 0..2 {
+                    add_scaled(&mut s[a], &moved[a], -1.0);
+                    add(&mut s[1 - a], &moved[a]);
+                }
+            }
+        }
         let sent = |a: usize| -> Vec<Row> { (0..rows).map(|r| times(&two[r], &sigma[r][a])).collect() };
         let mut mine = vec![[ZERO; ACTIONS]; rows];
         let mut theirs = ZERO;
@@ -364,7 +380,24 @@ impl Table {
                 }
             }
         }
-        let value = (0..rows).map(|r| m.close(F, at + 3 * r * k, k, &mine[r], &sigma[r], &two[r])).collect();
+        let value = (0..rows)
+            .map(|r| {
+                let at = at + 3 * r * k;
+                let real = mine[r];
+                if plays_cards {
+                    // Learn as if both cards were the other one.
+                    for a in 0..2 {
+                        let instead = &self.concedes[c][r][a];
+                        each(&mut mine[r][a], &real[1 - a], instead, |v, other, i| v + i * (other - v));
+                    }
+                }
+                let value = m.close(F, at, k, &mine[r], &sigma[r], &two[r]);
+                if m.note == Some(at) {
+                    m.noted = real;
+                }
+                value
+            })
+            .collect();
         (theirs, value)
     }
 
@@ -627,6 +660,7 @@ impl RealEndgame {
             with,
             pair_at,
             reach,
+            concedes: vec![],
             offset,
             leads: (size[0], size[1]),
             boards: vec![],
@@ -635,6 +669,18 @@ impl RealEndgame {
             deck,
             slip: 0.002,
         };
+        table.concedes = (0..table.deck.len())
+            .map(|c| {
+                let mut out = vec![[ZERO; 2]; table.reach[F].len()];
+                for (i, pair) in table.pairs[F].iter().enumerate() {
+                    let loses = pair.map(|f| f as usize != c && table.end(c, f as usize) == Some(L));
+                    if loses[0] != loses[1] {
+                        out[i / W][loses[1] as usize][i % W] = 1.0;
+                    }
+                }
+                out
+            })
+            .collect();
         let mut count = 0;
         for (c, f) in (0..table.deck.len()).flat_map(|c| (0..table.deck.len()).map(move |f| (c, f))) {
             let held = |p: usize, x: usize| table.pair_at[p][x * W..][..W].iter().any(|&p| p != NOWHERE);
